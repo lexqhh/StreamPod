@@ -335,10 +335,11 @@ fn dlls_du_dossier(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")))
 }
 
-/// Détecte les plugins tiers aux deux emplacements chargés par OBS :
+/// Détecte les plugins tiers aux emplacements chargés par OBS :
 /// `<install>\obs-plugins\64bit` (filtré par liste blanche des DLL officielles)
-/// et `%ProgramData%\obs-studio\plugins\<nom>\bin\64bit` (entièrement tiers,
-/// OBS n'y dépose rien). Dédoublonnés par nom sans tenir compte de la casse.
+/// et `%ProgramData%\obs-studio\plugins\<nom>` (entièrement tiers, OBS n'y
+/// dépose rien), au format OBS 33 (`<nom>\<nom>.dll`) comme à l'ancien
+/// (`<nom>\bin\64bit\*.dll`). Dédoublonnés par nom sans tenir compte de la casse.
 fn third_party_plugins(install_dir: Option<&Path>, plugins_dir: Option<&Path>) -> Vec<PluginInfo> {
     let mut plugins: Vec<PluginInfo> = Vec::new();
     if let Some(install_dir) = install_dir {
@@ -366,13 +367,20 @@ fn third_party_plugins(install_dir: Option<&Path>, plugins_dir: Option<&Path>) -
             .map(|e| e.path())
         {
             let has_data_dir = racine.join("data").is_dir();
-            plugins.extend(dlls_du_dossier(&racine.join("bin").join("64bit")).map(|p| {
-                PluginInfo {
-                    name: p.file_stem().unwrap().to_string_lossy().into_owned(),
-                    dll: p.file_name().unwrap().to_string_lossy().into_owned(),
-                    size: p.metadata().map(|m| m.len()).unwrap_or(0),
-                    has_data_dir,
-                }
+            // Format OBS 33 : seul le module nommé comme son dossier est un
+            // plugin, les autres DLL à côté sont ses dépendances.
+            let module = racine.file_name().map(|nom| {
+                let mut dll = nom.to_os_string();
+                dll.push(".dll");
+                racine.join(dll)
+            });
+            let module = module.filter(|p| p.is_file());
+            let legacy = dlls_du_dossier(&racine.join("bin").join("64bit"));
+            plugins.extend(module.into_iter().chain(legacy).map(|p| PluginInfo {
+                name: p.file_stem().unwrap().to_string_lossy().into_owned(),
+                dll: p.file_name().unwrap().to_string_lossy().into_owned(),
+                size: p.metadata().map(|m| m.len()).unwrap_or(0),
+                has_data_dir,
             }));
         }
     }
@@ -865,9 +873,47 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(third_party_plugins(None, None).is_empty());
         assert!(third_party_plugins(None, Some(&dir.path().join("inexistant"))).is_empty());
-        let sans_bin = dir.path().join("plugins").join("obs-shaderfilter");
-        std::fs::create_dir_all(sans_bin.join("data")).unwrap();
-        std::fs::write(sans_bin.join("obs-shaderfilter.dll"), "HORS-BIN").unwrap();
+        let sans_module = dir.path().join("plugins").join("obs-shaderfilter");
+        std::fs::create_dir_all(sans_module.join("data")).unwrap();
+        std::fs::write(sans_module.join("dependance.dll"), "PAS-LE-MODULE").unwrap();
         assert!(third_party_plugins(None, Some(&dir.path().join("plugins"))).is_empty());
+    }
+
+    #[test]
+    fn plugins_au_format_obs33_et_a_l_ancien_format_detectes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plugins = dir.path().join("plugins");
+        // Format OBS 33 : module nommé comme son dossier, dépendance à côté.
+        let nouveau = plugins.join("obs-shaderfilter");
+        std::fs::create_dir_all(nouveau.join("data")).unwrap();
+        std::fs::write(nouveau.join("obs-shaderfilter.dll"), "MODULE").unwrap();
+        std::fs::write(nouveau.join("onnxruntime.dll"), "DEPENDANCE").unwrap();
+        // Ancien format : bin\64bit, sans dossier data.
+        let ancien = plugins.join("move-transition").join("bin").join("64bit");
+        std::fs::create_dir_all(&ancien).unwrap();
+        std::fs::write(ancien.join("move-transition.dll"), "ANCIEN").unwrap();
+        // Même plugin aux deux formats : listé une seule fois.
+        let double = plugins.join("source-clone");
+        std::fs::create_dir_all(double.join("bin").join("64bit")).unwrap();
+        std::fs::write(double.join("source-clone.dll"), "NOUVEAU").unwrap();
+        std::fs::write(
+            double.join("bin").join("64bit").join("source-clone.dll"),
+            "ANCIEN",
+        )
+        .unwrap();
+
+        let trouves = third_party_plugins(None, Some(&plugins));
+        let noms: Vec<(&str, bool)> = trouves
+            .iter()
+            .map(|p| (p.name.as_str(), p.has_data_dir))
+            .collect();
+        assert_eq!(
+            noms,
+            [
+                ("move-transition", false),
+                ("obs-shaderfilter", true),
+                ("source-clone", false)
+            ]
+        );
     }
 }

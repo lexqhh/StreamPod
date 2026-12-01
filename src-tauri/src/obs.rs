@@ -93,7 +93,8 @@ pub fn plugins_dir() -> Option<PathBuf> {
         return p.exists().then_some(p);
     }
     // Emplacement recommandé par OBS (depuis la 30) pour les installations
-    // manuelles ; le crate `dirs` ne l'expose pas.
+    // manuelles, seul emplacement non « Legacy » depuis la 33 ; le crate
+    // `dirs` ne l'expose pas.
     let p = PathBuf::from(std::env::var_os("ProgramData")?)
         .join("obs-studio")
         .join("plugins");
