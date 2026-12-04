@@ -151,7 +151,7 @@ plugins à réinstaller manuellement depuis leurs sites officiels.
 
 StreamPod est une application **Windows** (10/11). OBS Studio doit avoir été lancé au
 moins une fois sur la machine pour que son dossier de configuration existe.
-Testé avec OBS Studio 32.2.2.
+Testé avec OBS Studio 32.2.2 et 33.0.3.
 
 **[Télécharger l'installateur](https://github.com/lexqhh/StreamPod/releases/latest/download/StreamPod-setup.exe)**
 (`StreamPod-setup.exe`) : StreamPod s'installe pour votre session Windows, sans
@@ -270,6 +270,12 @@ TypeScript** vanilla, en français.
 | `src/main.ts` | Toute la logique de l'interface |
 
 ## Notes de version
+
+### 0.3.1
+
+- **OBS 33** : les plugins tiers installés au nouveau format d'OBS 33 sont
+  détectés et listés pour réinstallation. Les anciens emplacements restent
+  pris en charge.
 
 ### 0.3.0
 
