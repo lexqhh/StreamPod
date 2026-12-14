@@ -6,13 +6,23 @@
 
 **Votre OBS complet, dans un seul fichier.**
 
-StreamPod sauvegarde l'intégralité d'une installation OBS Studio dans un fichier
-`.obsbackup` unique, puis la restaure sur n'importe quel PC - sans jamais
-embarquer votre clé de stream.
+StreamPod est une application gratuite pour Windows 10 et 11 qui sauvegarde une
+installation d'OBS Studio (scènes, profils, réglages, médias et liste des
+plugins) dans un seul fichier `.obsbackup`, puis la restaure sur un autre PC
+sans jamais emporter la clé de stream.
 
 **[Site officiel : stream-pod.fr](https://stream-pod.fr/)**
 
 </div>
+
+> **English summary** - StreamPod is a free Windows 10/11 app that backs up an
+> OBS Studio setup (scene collections, profiles, settings, media files and
+> plugin list) into a single `.obsbackup` file and restores it on another PC,
+> without ever saving your stream key. The interface is in French.
+> **[Download the installer](https://github.com/lexqhh/StreamPod/releases/latest/download/StreamPod-setup.exe)**
+> or the [portable version](https://github.com/lexqhh/StreamPod/releases/latest/download/StreamPod.exe).
+> Website: [stream-pod.fr](https://stream-pod.fr/). License: [LICENSE](LICENSE)
+> (proprietary, source code for reference only).
 
 ---
 
@@ -59,8 +69,8 @@ envoyée.
   place.
 - **Secrets exclus par conception** - clé de stream, tokens OAuth et cookies de
   session ne sont jamais écrits dans l'archive (voir [Confidentialité](#confidentialité)).
-- **Léger et portable** - application Tauri d'environ 10 Mo, sans runtime lourd
-  à installer.
+- **Léger et portable** - application Tauri sans runtime lourd à installer :
+  installateur d'environ 4 Mo, version portable d'environ 15 Mo.
 
 ## Confidentialité
 
@@ -316,3 +326,5 @@ Le code source est rendu public uniquement à des fins de consultation. Aucune
 licence open source n'est accordée. Toute réutilisation, modification,
 redistribution ou commercialisation du code nécessite l'autorisation écrite
 préalable de MUDE.
+
+Licence d'utilisation complète, en français et en anglais : [LICENSE](LICENSE).

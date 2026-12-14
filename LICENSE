@@ -1,0 +1,100 @@
+StreamPod - Licence d'utilisation / License
+
+Copyright © 2026 MUDE. Tous droits réservés. All rights reserved.
+
+La version française fait foi. The French version prevails.
+
+================================================================
+FRANÇAIS
+================================================================
+
+Code source
+
+Le code source est rendu public uniquement à des fins de consultation. Aucune
+licence open source n'est accordée. Toute réutilisation, modification,
+redistribution ou commercialisation du code nécessite l'autorisation écrite
+préalable de MUDE.
+
+Licence d'utilisation de StreamPod
+
+Concession : MUDE accorde une licence gratuite, personnelle, non exclusive et
+non transférable d'utilisation de StreamPod, pour un usage personnel ou
+commercial, y compris sur des diffusions monétisées.
+
+Interdits : redistribuer, vendre, louer, modifier, décompiler ou créer des
+œuvres dérivées, sauf autorisation écrite préalable de MUDE. Restent réservés
+les droits que la loi vous accorde et auxquels un contrat ne peut pas déroger,
+notamment la copie de sauvegarde, la correction d'erreurs et la décompilation
+à des fins d'interopérabilité prévues par l'article L122-6-1 du code de la
+propriété intellectuelle.
+
+Fourniture en l'état : le logiciel est fourni sans garantie. Il est concédé
+gratuitement, sans contrepartie financière ni fourniture de données
+personnelles, et n'entre donc pas dans le champ de la garantie de conformité
+des contenus numériques des articles L224-25-1 et suivants du code de la
+consommation. Vous restez responsable de conserver vos sauvegardes et de
+vérifier leur restauration.
+
+Données : StreamPod ne collecte aucune donnée. Sauvegarde et restauration
+fonctionnent entièrement en local ; seule la recherche de nouvelle version,
+désactivable, interroge GitHub au démarrage, sans aucune donnée envoyée.
+
+Responsabilité : dans les limites permises par la loi, MUDE n'est pas
+responsable des pertes de données ou de configuration. Cette limite ne joue pas
+en cas de faute lourde ou dolosive, ni pour les dommages corporels.
+
+Évolution : la licence peut évoluer ; la version applicable est celle en
+vigueur à la date de la release téléchargée.
+
+Droit applicable
+
+Les présentes conditions sont soumises au droit français. En cas de litige, les
+tribunaux compétents sont déterminés selon les règles de droit commun.
+
+Texte identique à la partie 2 de https://stream-pod.fr/conditions-utilisation/
+(dernière mise à jour : 7 octobre 2026).
+
+================================================================
+ENGLISH (translation)
+================================================================
+
+Source code
+
+The source code is made public for reference only. No open source license is
+granted. Any reuse, modification, redistribution or commercial use of the code
+requires the prior written permission of MUDE.
+
+StreamPod License
+
+Grant: MUDE grants a free, personal, non-exclusive and non-transferable license
+to use StreamPod, for personal or commercial use, including on monetized
+streams.
+
+Restrictions: you may not redistribute, sell, rent, modify, decompile or create
+derivative works, except with the prior written permission of MUDE. This does
+not affect the rights granted to you by law that a contract cannot override,
+in particular making a backup copy, correcting errors and decompiling for
+interoperability purposes as provided by Article L122-6-1 of the French
+Intellectual Property Code.
+
+Provided as is: the software is provided without warranty. It is licensed free
+of charge, with no financial consideration and no supply of personal data, and
+therefore falls outside the scope of the conformity guarantee for digital
+content under Articles L224-25-1 et seq. of the French Consumer Code. You remain
+responsible for keeping your backups and checking that they restore correctly.
+
+Data: StreamPod collects no data. Backup and restore run entirely locally; only
+the check for a new version, which can be turned off, contacts GitHub at
+startup, without sending any data.
+
+Liability: to the extent permitted by law, MUDE is not liable for any loss of
+data or configuration. This limitation does not apply in case of gross
+negligence or willful misconduct, nor to personal injury.
+
+Changes: the license may change; the applicable version is the one in force on
+the date of the downloaded release.
+
+Governing law
+
+These terms are governed by French law. In case of dispute, the competent
+courts are determined according to the ordinary rules of law.
