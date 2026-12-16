@@ -198,6 +198,9 @@ body {
 }
 
 .obs-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: 12px;
   color: var(--muted);
   background: var(--panel);
@@ -208,12 +211,26 @@ body {
   overflow-wrap: anywhere;
 }
 
+.obs-status .mark {
+  flex-shrink: 0;
+}
+
 .obs-status.ok {
+  border-left: 2px solid var(--accent);
+  color: var(--fg);
+}
+
+.obs-status.ok .mark {
   color: var(--accent);
 }
 
 .obs-status.warn {
   border-left: 2px solid var(--warn);
+  color: var(--fg);
+}
+
+.obs-status.warn .mark {
+  color: var(--warn);
 }
 
 /* ---------- Bandeau d'erreur ---------- */
@@ -623,6 +640,11 @@ code,
   min-width: 0;
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+.remap-item-title.tech {
+  font-family: var(--font-mono);
+  font-size: 13px;
 }
 
 .remap-badge {

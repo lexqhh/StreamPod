@@ -350,8 +350,22 @@ function appliquerVerrouObs() {
 async function refreshObsStatus(): Promise<ObsInfo | null> {
   const status = $("obs-status");
   function updateStatus(text: string, className: string) {
-    if (status.textContent !== text) status.textContent = text;
-    if (status.className !== className) status.className = className;
+    if (status.dataset.statusText === text && status.className === className) {
+      return;
+    }
+    status.dataset.statusText = text;
+    status.className = className;
+    if (text.startsWith("✓ ") || text.startsWith("! ")) {
+      const mark = document.createElement("span");
+      mark.className = "mark";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = text[0];
+      const body = document.createElement("span");
+      body.textContent = text.slice(2);
+      status.replaceChildren(mark, body);
+    } else {
+      status.textContent = text;
+    }
   }
 
   try {
@@ -395,12 +409,12 @@ const MSG_ANNULATION = "Opération annulée.";
 
 let annulationDemandee = false;
 
-/** Réinitialise l'écran de progression, bouton Annuler compris. */
 function setProgress(percent: number) {
   $("progress-bar").style.transform = `scaleX(${percent / 100})`;
   $("progress-track").setAttribute("aria-valuenow", String(Math.round(percent)));
 }
 
+/** Réinitialise l'écran de progression, bouton Annuler compris. */
 function resetProgress(title: string) {
   annulationDemandee = false;
   $("progress-title").textContent = title;
@@ -893,7 +907,7 @@ function backupItem(c: CopieSecurite): HTMLElement {
   const header = document.createElement("div");
   header.className = "remap-item-header";
   const titre = document.createElement("h3");
-  titre.className = "remap-item-title";
+  titre.className = "remap-item-title tech";
   titre.textContent = dateCopie(c);
   const taille = document.createElement("span");
   taille.className = "remap-badge tech";
