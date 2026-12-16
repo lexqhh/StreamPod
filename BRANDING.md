@@ -196,12 +196,12 @@ Chaque famille a un **fallback métrique** (police système ajustée par `size-a
 | Élément | Valeur |
 |---|---|
 | Largeur de contenu max | 1280 px |
-| Gouttières latérales | 48 px (24 px sous 900 px ; nav à 16 px sous 420 px) |
+| Gouttières latérales | 48 px (24 px sous 900 px ; 16 px sous 420 px pour `.container`, `.nav`, `.hero`, `.status-inner` et `.footer-inner`) |
 | Rythme de section | 104 px haut et bas (72 px sous 900 px) |
 | Bloc de conclusion | 96 px haut et bas |
 | Colonnes du hero | `1.15fr 0.85fr`, gouttière 64 px (1 colonne sous 900 px) |
-| Fonctionnalités clés | `0.9fr 1.1fr` (texte, capture), gouttière 64 px (1 colonne sous 900 px) |
-| Liste compacte | 2 colonnes, gouttière 64 px (1 colonne sous 900 px) |
+| Liste des fonctionnalités | 2 colonnes, gouttière 64 px (1 colonne sous 900 px) |
+| Capture de l'app | largeur max 780 px, 56 px sous la liste (40 px sous 900 px, 32 px après des étapes) |
 | Groupes de guides | `220px 1fr`, gouttière 48 px (1 colonne sous 900 px) |
 | Colonnes FAQ | `0.9fr 1.1fr`, gouttière 48 px (1 colonne sous 900 px) |
 
@@ -291,8 +291,8 @@ Filet haut de 1 px, padding `16px 48px`, IBM Plex Sans 11,5 px capitales `0.08em
 ### Fonctionnalités
 
 Pas de grille de cartes identiques, pas de numéro décoratif.
-- **Fonctionnalités clés** : deux fonctionnalités (Display 600, 26 px) à côté d'une **capture réelle de l'app** (bordure `rgba(255,255,255,0.10)`, rayon 8 px).
-- **Liste compacte** (`ul.features-more`) : les autres fonctionnalités, sur deux colonnes, séparées par un filet haut de 1 px. Sert aussi aux listes non ordonnées des guides.
+- **Liste homogène** (`ul.features-more`) : toutes les fonctionnalités réunies sur deux colonnes, séparées par un filet haut de 1 px, sans cartes ni numéros. Une seule hiérarchie : titre Display 600 18 px, texte 15 px. Sert aussi aux listes non ordonnées des guides.
+- **Capture de l'app** (`figure.app-shot`), sous la liste : capture réelle dans un cadre de fenêtre Windows sobre. Barre de titre `#161616` (titre en Mono 12 px + contrôles Windows décoratifs `aria-hidden`, sans pastilles macOS), bordure `rgba(255,255,255,0.16)`, rayon 8 px, ombre de panneau `0 20px 60px rgba(0,0,0,0.6)`, puis une `<figcaption>` explicite (13 px, `#8a8a8a`). Le cadre et la légende évitent de confondre la capture avec un élément interactif du site.
 
 ### Guides groupés
 
