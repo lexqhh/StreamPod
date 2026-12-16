@@ -177,13 +177,21 @@ function show(screen: Screen) {
   // Jamais de mise à jour pendant une opération (refusée aussi côté Rust).
   $<HTMLButtonElement>("btn-maj-installer").disabled = screen === "progress";
   window.scrollTo({ top: 0, left: 0 });
-  // Accessibilité : replacer le focus sur le titre du nouvel écran, sinon
-  // il reste sur un élément passé en display:none (clavier/lecteur d'écran perdus).
-  const titre = $(`screen-${screen}`).querySelector<HTMLElement>("h2");
-  if (titre) {
-    titre.tabIndex = -1;
-    titre.focus({ preventScroll: true });
+  focusScreen(screen);
+}
+
+function focusScreen(screen: Screen) {
+  const section = $(`screen-${screen}`);
+  if (screen === "home") {
+    const backup = $<HTMLButtonElement>("card-backup");
+    if (!backup.disabled) {
+      backup.focus({ preventScroll: true });
+      return;
+    }
   }
+  const target = screen === "home" ? section : section.querySelector("h2") ?? section;
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
 }
 
 function showError(message: string) {
@@ -207,14 +215,14 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
 }
 
-function summaryRow(label: string, value: string): HTMLElement {
+function summaryRow(label: string, value: string, tech = false): HTMLElement {
   const row = document.createElement("div");
   row.className = "summary-row";
   const l = document.createElement("span");
   l.className = "label";
   l.textContent = label;
   const v = document.createElement("span");
-  v.className = "value";
+  v.className = tech ? "value tech" : "value";
   v.textContent = value;
   row.append(l, v);
   return row;
@@ -341,24 +349,25 @@ function appliquerVerrouObs() {
 
 async function refreshObsStatus(): Promise<ObsInfo | null> {
   const status = $("obs-status");
+  function updateStatus(text: string, className: string) {
+    if (status.textContent !== text) status.textContent = text;
+    if (status.className !== className) status.className = className;
+  }
+
   try {
     const info = await invoke<ObsInfo>("detect_obs");
     if (info.running) {
-      status.textContent = "! OBS est ouvert - fermez-le avant toute opération";
-      status.className = "obs-status warn";
+      updateStatus("! OBS est ouvert - fermez-le avant toute opération", "obs-status warn");
     } else if (info.config_dir) {
-      status.textContent = `✓ OBS ${info.version ?? ""} détecté`.trim();
-      status.className = "obs-status ok";
+      updateStatus(`✓ OBS ${info.version ?? ""} détecté`.trim(), "obs-status ok");
     } else {
-      status.textContent = "OBS non détecté sur cet ordinateur";
-      status.className = "obs-status warn";
+      updateStatus("OBS non détecté sur cet ordinateur", "obs-status warn");
     }
     obsRunning = info.running;
     appliquerVerrouObs();
     return info;
   } catch {
-    status.textContent = "Impossible de détecter OBS";
-    status.className = "obs-status warn";
+    updateStatus("Impossible de détecter OBS", "obs-status warn");
     // Détection en échec : ne pas verrouiller l'app sur un doute, les gardes
     // côté Rust restent le dernier rempart.
     obsRunning = false;
@@ -387,10 +396,15 @@ const MSG_ANNULATION = "Opération annulée.";
 let annulationDemandee = false;
 
 /** Réinitialise l'écran de progression, bouton Annuler compris. */
+function setProgress(percent: number) {
+  $("progress-bar").style.transform = `scaleX(${percent / 100})`;
+  $("progress-track").setAttribute("aria-valuenow", String(Math.round(percent)));
+}
+
 function resetProgress(title: string) {
   annulationDemandee = false;
   $("progress-title").textContent = title;
-  $("progress-bar").style.width = "0%";
+  setProgress(0);
   $("progress-message").textContent = "Préparation…";
   const btn = $<HTMLButtonElement>("btn-cancel-operation");
   btn.disabled = false;
@@ -415,7 +429,7 @@ const STEP_LABELS: Record<string, string> = {
 listen<Progress>("streampod://progress", (event) => {
   const p = event.payload;
   const percent = p.total > 0 ? Math.min(100, (p.current / p.total) * 100) : 0;
-  $("progress-bar").style.width = `${percent}%`;
+  setProgress(percent);
   // La bascule de configuration est le point de non-retour : l'annulation
   // serait ignorée côté Rust, on retire donc le bouton.
   if (p.step === "swap") {
@@ -445,8 +459,8 @@ async function startBackupFlow() {
     const preview = await invoke<BackupPreview>("backup_preview");
     const summary = $("backup-summary");
     summary.replaceChildren(
-      summaryRow("Configuration OBS", preview.config_dir),
-      summaryRow("Version d'OBS", preview.obs_version ?? "inconnue"),
+      summaryRow("Configuration OBS", preview.config_dir, true),
+      summaryRow("Version d'OBS", preview.obs_version ?? "inconnue", true),
       ...(preview.fonts.length > 0
         ? [detailsRow(`Polices utilisées (${preview.fonts.length})`, noms(preview.fonts))]
         : []),
@@ -529,8 +543,8 @@ async function runBackup() {
     const result = await invoke<BackupSummary>("backup_create", { outputPath });
     $("done-title").textContent = "Sauvegarde terminée !";
     $("done-details").replaceChildren(
-      summaryRow("Fichier créé", result.output_path),
-      summaryRow("Taille", formatBytes(result.file_size)),
+      summaryRow("Fichier créé", result.output_path, true),
+      summaryRow("Taille", formatBytes(result.file_size), true),
       summaryRow("Contenu", `${result.scene_collections} collection(s) de scènes, ` +
         `${result.profiles} profil(s), ${result.plugins} plugin(s), ${result.assets} asset(s)`),
     );
@@ -601,9 +615,9 @@ async function ouvrirSauvegarde(path: string) {
     const created = m.created_at ? new Date(m.created_at).toLocaleString("fr-FR") : "?";
     const summary = $("restore-summary");
     summary.replaceChildren(
-      summaryRow("Sauvegarde", path),
-      summaryRow("Créée le", created),
-      summaryRow("Version d'OBS d'origine", m.obs_version ?? "inconnue"),
+      summaryRow("Sauvegarde", path, true),
+      summaryRow("Créée le", created, true),
+      summaryRow("Version d'OBS d'origine", m.obs_version ?? "inconnue", true),
       detailsRow(
         `Collections de scènes (${m.scene_collections.length})`,
         noms(m.scene_collections),
@@ -617,7 +631,7 @@ async function ouvrirSauvegarde(path: string) {
         `Assets (${m.assets.length})`,
         m.assets.map((a) => ({ nom: a.file_name, detail: formatBytes(a.size) })),
       ),
-      summaryRow("Taille du fichier", formatBytes(preview.backup_file_size)),
+      summaryRow("Taille du fichier", formatBytes(preview.backup_file_size), true),
     );
     for (const s of preview.services) {
       summary.append(
@@ -691,7 +705,7 @@ function remapItem(assoc: Association, index: number): HTMLElement {
 
   const header = document.createElement("div");
   header.className = "remap-item-header";
-  const title = document.createElement("span");
+  const title = document.createElement("h3");
   title.className = "remap-item-title";
   title.textContent = assoc.ancien_nom;
   const badge = document.createElement("span");
@@ -789,11 +803,11 @@ async function runRestore() {
       ),
     );
     if (result.assets_dir) {
-      details.append(summaryRow("Assets déposés dans", result.assets_dir));
+      details.append(summaryRow("Assets déposés dans", result.assets_dir, true));
     }
     if (result.previous_config_backup) {
       details.append(
-        summaryRow("Ancienne configuration conservée dans", result.previous_config_backup),
+        summaryRow("Ancienne configuration conservée dans", result.previous_config_backup, true),
       );
     }
 
@@ -878,15 +892,15 @@ function backupItem(c: CopieSecurite): HTMLElement {
   item.className = "remap-item";
   const header = document.createElement("div");
   header.className = "remap-item-header";
-  const titre = document.createElement("span");
+  const titre = document.createElement("h3");
   titre.className = "remap-item-title";
   titre.textContent = dateCopie(c);
   const taille = document.createElement("span");
-  taille.className = "remap-badge";
+  taille.className = "remap-badge tech";
   taille.textContent = formatBytes(c.taille);
   header.append(titre, taille);
   const chemin = document.createElement("p");
-  chemin.className = "remap-usage";
+  chemin.className = "remap-usage tech";
   chemin.textContent = c.chemin;
   const actions = document.createElement("div");
   actions.className = "backup-actions";
@@ -1099,7 +1113,10 @@ window.addEventListener("DOMContentLoaded", () => {
     remapChoices = collectRemapChoices();
     void runRestore();
   });
-  $("error-close").addEventListener("click", hideError);
+  $("error-close").addEventListener("click", () => {
+    hideError();
+    focusScreen(ecranCourant);
+  });
   $("btn-open-backups").addEventListener("click", () => void afficherCopies());
   $("btn-cancel-operation").addEventListener("click", demanderAnnulation);
   $("btn-maj-installer").addEventListener("click", () => void installerMaj());

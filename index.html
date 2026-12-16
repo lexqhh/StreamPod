@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>StreamPod - Sauvegarde OBS</title>
-    <link rel="icon" type="image/png" href="/src/assets/streampod-logo.png" />
+    <link rel="icon" type="image/png" href="/src/assets/streampod-favicon.png" />
     <script type="module" src="/src/main.ts" defer></script>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
@@ -26,8 +26,9 @@
       </header>
 
       <div id="error-banner" class="error-banner hidden" role="alert">
+        <span class="mark" aria-hidden="true">✕</span>
         <span id="error-text"></span>
-        <button id="error-close" class="link-btn">Fermer</button>
+        <button type="button" id="error-close" class="link-btn">Fermer</button>
       </div>
 
       <!-- Mise à jour disponible ; piloté par afficherBanniereMaj(). -->
@@ -48,7 +49,8 @@
       <!-- Accueil -->
       <section id="screen-home" class="screen">
         <div class="cards">
-          <button id="card-backup" class="card">
+          <button type="button" id="card-backup" class="card"
+            aria-labelledby="card-backup-title" aria-describedby="card-backup-desc">
             <svg
               class="card-icon"
               width="20"
@@ -65,14 +67,15 @@
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <h2>Sauvegarder mon OBS</h2>
-            <p>
+            <span id="card-backup-title" class="card-title">Sauvegarder mon OBS</span>
+            <p id="card-backup-desc">
               Scènes, profils, paramètres, liste de vos plugins et assets
               réunis dans un fichier <code>.obsbackup</code>, prêt pour une clé
               USB.
             </p>
           </button>
-          <button id="card-restore" class="card">
+          <button type="button" id="card-restore" class="card"
+            aria-labelledby="card-restore-title" aria-describedby="card-restore-desc">
             <svg
               class="card-icon"
               width="20"
@@ -89,8 +92,8 @@
               <polyline points="17 8 12 3 7 8" />
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
-            <h2>Restaurer une sauvegarde</h2>
-            <p>
+            <span id="card-restore-title" class="card-title">Restaurer une sauvegarde</span>
+            <p id="card-restore-desc">
               Choisissez un fichier <code>.obsbackup</code> et retrouvez votre
               configuration complète sur cet ordinateur.
             </p>
@@ -134,8 +137,8 @@
           <span class="excluded">✕ Jamais votre clé de stream ni vos mots de passe</span>
         </p>
         <div class="actions">
-          <button class="btn secondary" data-goto="home">Annuler</button>
-          <button id="btn-start-backup" class="btn primary">
+          <button type="button" class="btn secondary" data-goto="home">Annuler</button>
+          <button type="button" id="btn-start-backup" class="btn primary">
             Choisir l'emplacement et sauvegarder
           </button>
         </div>
@@ -147,8 +150,8 @@
         <div id="restore-summary" class="summary"></div>
         <div id="restore-warnings" class="warnings"></div>
         <div class="actions">
-          <button class="btn secondary" data-goto="home">Annuler</button>
-          <button id="btn-start-restore" class="btn primary">
+          <button type="button" class="btn secondary" data-goto="home">Annuler</button>
+          <button type="button" id="btn-start-restore" class="btn primary">
             Restaurer maintenant
           </button>
         </div>
@@ -167,8 +170,8 @@
              appliquerVerrouObs(), sinon « Continuer » reste grisé sans raison. -->
         <div id="remap-warnings" class="warnings"></div>
         <div class="actions">
-          <button class="btn secondary" data-goto="restore-preview">Retour</button>
-          <button id="btn-continue-restore" class="btn primary">
+          <button type="button" class="btn secondary" data-goto="restore-preview">Retour</button>
+          <button type="button" id="btn-continue-restore" class="btn primary">
             Continuer la restauration
           </button>
         </div>
@@ -177,7 +180,8 @@
       <!-- Progression -->
       <section id="screen-progress" class="screen hidden">
         <h2 id="progress-title">Sauvegarde en cours…</h2>
-        <div class="progress-track">
+        <div id="progress-track" class="progress-track" role="progressbar"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progress-title">
           <div id="progress-bar" class="progress-bar"></div>
         </div>
         <p id="progress-message" class="progress-message" role="status" aria-live="polite">
@@ -192,15 +196,17 @@
 
       <!-- Terminé -->
       <section id="screen-done" class="screen hidden">
-        <div class="done-icon" aria-hidden="true">✓</div>
-        <h2 id="done-title">Terminé&nbsp;!</h2>
+        <div class="done-header">
+          <span class="done-mark" aria-hidden="true">✓</span>
+          <h2 id="done-title">Terminé&nbsp;!</h2>
+        </div>
         <div id="done-details" class="summary"></div>
         <div id="done-notes" class="warnings"></div>
         <div class="actions">
           <button id="btn-reveal" class="btn secondary hidden" type="button">
             Ouvrir dans l'explorateur
           </button>
-          <button class="btn primary" data-goto="home">Retour à l'accueil</button>
+          <button type="button" class="btn primary" data-goto="home">Retour à l'accueil</button>
         </div>
       </section>
       <!-- Copies de sécurité (obs-studio.bak-*) -->
@@ -214,7 +220,7 @@
         <div id="backups-list" class="remap-list"></div>
         <div id="backups-warnings" class="warnings"></div>
         <div class="actions">
-          <button class="btn secondary" data-goto="home">Retour</button>
+          <button type="button" class="btn secondary" data-goto="home">Retour</button>
         </div>
       </section>
     </main>
