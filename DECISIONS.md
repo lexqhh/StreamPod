@@ -10,6 +10,34 @@ Règles du journal :
 
 ---
 
+## 2026-12-21 - Refonte complète de l'interface, alignement site et bilinguisme FR/EN
+
+Objectif : remplacer l'interface issue de la maquette initiale par un vrai shell d'application aligné sur le site vitrine (`StreamPod_site`), supprimer les défauts visuels (bords rognés, contenu coupé sous la barre collante, motifs d'AI slop) et rendre l'application bilingue français / anglais.
+
+### 1. Shell d'application fixe et suppression du rognage
+
+- La fenêtre adopte un shell flex sur `100dvh` (`overflow: hidden`) composé d'une barre supérieure fixe (`.topbar`), d'une zone de bandeaux globaux (`.banners`), d'une zone de travail défilante (`.workspace`) et d'un pied d'actions fixe (`.wizard-footer`) hors de la zone défilante.
+- Les lignes de résumé ne sont plus jamais coupées sous une barre collante (`position: sticky`), quelle que soit la taille de fenêtre (y compris au minimum `760 × 560`).
+- La barre supérieure regroupe la marque `StreamPod`, la navigation directe (`Accueil`, `Copies de sécurité` avec compteur, `Réglages`) reprise du soulignement `scaleX` du site, et un indicateur compact d'état OBS.
+
+### 2. Alignement anti « AI slop » avec le site
+
+- Suppression des 6 bordures latérales colorées de 2 px (`border-left: 2px solid`, signe #43 du catalogue) qui provoquaient aussi un rognage visuel sur les coins arrondis. Les états utilisent un point fixe de 6 px ou une marque de préfixe (`✓`, `!`, `✕`) dans des panneaux sobres à filet `1px`.
+- Remplacement des deux cartes symétriques « icône au-dessus du titre » (#28/#59) et des liens centrés (#38) par une grille asymétrique à deux colonnes inspirée du hero du site : actions hiérarchisées (primaire + secondaire + indice de glisser-déposer + état OBS/mises à jour) à gauche, panneau d'archive `.archive-panel` à droite.
+- Remplacement de l'empilement de boîtes `.summary-row` (#30) par des panneaux uniques structurés à filets `1px solid var(--line)`, avec fusion des deux lignes médias redondantes dans l'aperçu de sauvegarde.
+- Ajout d'un fil d'étapes réel (`<ol class="stepper">`) sur les parcours sauvegarde et restauration, du pourcentage chiffré en JetBrains Mono sur l'écran de progression, d'un état vide actionnable sur `Copies de sécurité` et d'un écran `Réglages` dédié.
+- Retrait de la mention obsolète « 100 % local » sur l'accueil ; la seule requête réseau optionnelle (vérification de mises à jour GitHub) reste visible sur l'accueil avec lien direct vers `Réglages`.
+
+### 3. Bilinguisme français / anglais sans modification du format ni des tests existants
+
+- Nouveau module Rust `src-tauri/src/langue.rs` : détecte la langue Windows (`GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` avec repli `GetUserDefaultLocaleName`, surchargeable en test par `STREAMPOD_LOCALE`). Français si Windows est en français (`fr*`), anglais sinon (`en-US`, `de-DE`, etc.).
+- Le choix manuel dans `Réglages` (`Automatique (Windows)`, `Français`, `English`) est persisté dans `%APPDATA%\com.streampod.app\langue.json` et s'applique immédiatement à toute l'interface.
+- Titre de fenêtre unifié en `"StreamPod"` dans `tauri.conf.json` pour éviter tout texte français au démarrage sous Windows non francophone.
+- Traduction complète côté frontend (`src/i18n.ts` et `src/i18n-backend.ts`) de tous les écrans, dialogues natifs, avertissements `restore::preview`, événements de progression, libellés de repli matériel et messages d'erreur Rust, sans modifier les fonctions métier ni les tests Rust existants.
+- Format `.obsbackup` et système de mise à jour (`maj.rs`) inchangés ; compatibilité bidirectionnelle v0.3.1 couverte par `src-tauri/tests/compat_0_3_1.rs`.
+
+---
+
 ## 2026-12-16 - Refonte visuelle anti « AI slop » (chantier #28)
 
 Référence : `lexqhh/StreamPod-site#28`.

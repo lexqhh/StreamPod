@@ -125,7 +125,7 @@ L'application Windows ajoute deux teintes d'état, actées le 2026-12-16. Elles 
 | `#d8a674` | ambre : avertissement | 9,08:1 |
 | `#d87474` | rouge : erreur | 6,29:1 |
 
-Elles colorent seulement le **préfixe** de l'état et un **liseré gauche de 2 px** sur un panneau `#0d0d0d`. Jamais en fond, jamais en texte courant. Convention complète au § 11.
+Elles colorent seulement le **préfixe** de l'état (`!` ou `✕`) ou un **point de statut fixe de 6 px** sur un panneau `#0d0d0d`, sans liseré latéral coloré. Jamais en fond, jamais en texte courant. Convention complète au § 11.
 
 **Aucune autre teinte n'existe dans le système.** Pas de bleu, pas de violet, pas de couleur de décor.
 
@@ -394,12 +394,12 @@ Transposition des tokens vers l'interface de l'application. Aucun thème clair. 
 | Panneau, liste | `#0d0d0d`, bordure `1px rgba(255,255,255,0.10)`, rayon 8 px |
 | Champ de saisie, pastille | `#1a1a1a`, rayon 3 ou 4 px |
 | Séparateur | `1px rgba(255,255,255,0.08)` |
-| Barre d'actions (`.actions`) | collante en bas, fond `#0a0a0a` opaque, filet haut `1px rgba(255,255,255,0.08)`, sans dégradé |
+| Barre d'actions (`.wizard-footer`) | fixe en bas hors de la zone défilante, fond `#0a0a0a` opaque, filet haut `1px rgba(255,255,255,0.08)`, sans dégradé |
 | Ombre | `0 20px 60px rgba(0,0,0,0.6)`, dialogues modaux uniquement |
 
 ### En-tête
 
-Logo **28 px** de haut, sans halo, suivi du wordmark (Space Grotesk 700, « Pod » en `#74d8a0`, une seule fois par écran).
+Barre supérieure fixe (`topbar`) : logo **24 à 28 px** de haut (ratio `431 / 512`), sans halo, suivi du wordmark (Space Grotesk 700, « Pod » en `#74d8a0`, une seule fois par écran), navigation directe (`Accueil`, `Copies de sécurité`, `Réglages`) avec soulignement `scaleX`, et pastille d'état OBS à droite.
 
 ### Texte
 
@@ -429,13 +429,13 @@ Plancher de contraste AA : `#7c7c7c` sur `#0a0a0a` et `#0d0d0d`, `#858585` sur `
 
 | État | Traitement |
 |---|---|
-| Succès / inclus | préfixe `✓` en `#74d8a0` + liseré gauche 2 px `#74d8a0`, texte `#ededed` sur panneau `#0d0d0d` |
-| Avertissement | préfixe `!` en `#d8a674` + liseré gauche 2 px `#d8a674`, texte `#ededed` sur panneau `#0d0d0d` |
-| Erreur | préfixe `✕` en `#d87474` + liseré gauche 2 px `#d87474`, texte `#ededed` sur panneau `#0d0d0d` |
-| Exclu / ignoré volontairement | `✕` + texte en `#808080`, sans liseré |
+| Succès / inclus | préfixe `✓` ou point fixe 6 px en `#74d8a0`, texte `#ededed` sur panneau `#0d0d0d` |
+| Avertissement | préfixe `!` ou point fixe 6 px en `#d8a674`, texte `#ededed` sur panneau `#0d0d0d` |
+| Erreur | préfixe `✕` en `#d87474`, texte `#ededed` sur panneau `#0d0d0d` |
+| Exclu / ignoré volontairement | `✕` + texte en `#808080` |
 | En cours | texte `#ededed` + barre de progression ; aucun point pulsé |
 
-Les couleurs d'état ne servent jamais de fond. L'ambre et le rouge n'existent que dans l'app.
+Les couleurs d'état ne servent jamais de fond ni de liseré latéral coloré. L'ambre et le rouge n'existent que dans l'app.
 
 ### Progression et journaux
 

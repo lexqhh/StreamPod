@@ -3,6 +3,23 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  formatBytes,
+  formatDate,
+  formatPercent,
+  resolveLocaleTag,
+  TRANSLATIONS,
+  type Lang,
+  type LangChoice,
+  type Translations,
+} from "./i18n";
+import {
+  translateAssetFallback,
+  translateBackendError,
+  translateDeviceFallback,
+  translateProgressMessage,
+  translateRestoreWarning,
+} from "./i18n-backend";
 
 /* ---------- Types (miroir des structs Rust) ---------- */
 
@@ -79,7 +96,6 @@ interface RestoreSummary {
   profiles: number;
   assets_restored: number;
   assets_dir: string | null;
-  /** "manual" | "none" - les plugins ne sont jamais installés automatiquement. */
   plugins_status: string;
   plugins: string[];
   previous_config_backup: string | null;
@@ -115,7 +131,6 @@ interface RemapReport {
   peripheriques: Peripherique[];
 }
 
-/** Choix explicite de l'utilisateur pour un ancien identifiant. */
 interface RemapChoice {
   famille: Famille;
   ancien_id: string;
@@ -139,6 +154,17 @@ interface ReglageMaj {
   verifier_au_demarrage: boolean;
 }
 
+interface EtatLangue {
+  active: Lang;
+  choix: LangChoice;
+  systeme: string;
+}
+
+interface InfosApp {
+  version: string;
+  mode: "installe" | "portable";
+}
+
 interface Progress {
   step: string;
   message: string;
@@ -146,7 +172,25 @@ interface Progress {
   total: number;
 }
 
-/* ---------- Utilitaires DOM ---------- */
+type RevealTarget = { path: string; kind: "file" | "dir" } | null;
+
+type ErrorState =
+  | { kind: "backend"; raw: string }
+  | { kind: "drop-invalid" }
+  | { kind: "remap-failed"; raw: string }
+  | { kind: "remap-empty" };
+
+type CopiesFeedback =
+  | { kind: "reverted"; copie: CopieSecurite; prev: string | null }
+  | { kind: "trashed"; copie: CopieSecurite };
+
+type DoneState =
+  | { kind: "backup"; result: BackupSummary }
+  | { kind: "restore"; result: RestoreSummary; unchangedNames: string[] };
+
+type ActiveFlow = "backup" | "restore" | "update" | null;
+
+/* ---------- État applicatif ---------- */
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -159,65 +203,91 @@ const SCREENS = [
   "progress",
   "done",
   "backups",
+  "settings",
 ] as const;
 type Screen = (typeof SCREENS)[number];
 
-/** Écran affiché : le verrou OBS a besoin de savoir où poser son motif, et
- *  l'état n'était jusqu'ici lisible que via la classe `hidden` du DOM. */
+const WIZARD_SCREENS = new Set<Screen>([
+  "backup-preview",
+  "restore-preview",
+  "remap",
+  "progress",
+  "done",
+]);
+
+const MSG_OBS_OUVERT = "OBS est en cours d'exécution. Fermez OBS puis réessayez.";
+const MSG_ANNULATION = "Opération annulée.";
+
+let etatLangue: EtatLangue = {
+  active: resolveLocaleTag(navigator.language || "en-US"),
+  choix: null,
+  systeme: navigator.language || "en-US",
+};
+let currentLang: Lang = etatLangue.active;
+
 let ecranCourant: Screen = "home";
+let activeFlow: ActiveFlow = null;
 
-function show(screen: Screen) {
-  ecranCourant = screen;
-  for (const s of SCREENS) {
-    $(`screen-${s}`).classList.toggle("hidden", s !== screen);
-  }
-  // Le motif dépend de l'écran, et les écrans de résumé reconstruisent leurs
-  // avertissements juste avant d'appeler show() : on le repose ici.
-  appliquerVerrouObs();
-  // Jamais de mise à jour pendant une opération (refusée aussi côté Rust).
-  $<HTMLButtonElement>("btn-maj-installer").disabled = screen === "progress";
-  window.scrollTo({ top: 0, left: 0 });
-  focusScreen(screen);
+let obsRunning = false;
+let obsChecked = false;
+let obsDetectFailed = false;
+let lastObsInfo: ObsInfo | null = null;
+let restoreObsInstalled = true;
+
+let infosApp: InfosApp | null = null;
+let reglageMaj: ReglageMaj = { verifier_au_demarrage: true };
+let pendingUpdate: InfosMaj | null = null;
+let updateBannerVisible = false;
+let updateFallbackManual = false;
+let settingsUpdateState: "idle" | "checking" | "up-to-date" = "idle";
+
+let activeError: ErrorState | null = null;
+
+let lastBackupPreview: BackupPreview | null = null;
+let selectedBackupPath: string | null = null;
+let lastRestorePreview: { path: string; preview: RestorePreview } | null = null;
+let currentRemapReport: RemapReport | null = null;
+let remapChoices: RemapChoice[] = [];
+let lastDoneState: DoneState | null = null;
+let revealTarget: RevealTarget = null;
+
+let lastCopies: CopieSecurite[] = [];
+let lastCopiesFeedback: CopiesFeedback | null = null;
+
+let annulationDemandee = false;
+let progressCancelHidden = false;
+let lastProgress: Progress | null = null;
+
+const tr = (): Translations => TRANSLATIONS[currentLang];
+
+/* ---------- Helpers ---------- */
+
+function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
-function focusScreen(screen: Screen) {
-  const section = $(`screen-${screen}`);
-  if (screen === "home") {
-    const backup = $<HTMLButtonElement>("card-backup");
-    if (!backup.disabled) {
-      backup.focus({ preventScroll: true });
-      return;
-    }
-  }
-  const target = screen === "home" ? section : section.querySelector("h2") ?? section;
-  target.tabIndex = -1;
-  target.focus({ preventScroll: true });
+function basename(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
 }
 
-function showError(message: string) {
-  $("error-text").textContent = message;
-  $("error-banner").classList.remove("hidden");
+function listOrDash(items: string[], max = 4): string {
+  if (items.length === 0) return "-";
+  const shown = items.slice(0, max).join(", ");
+  return items.length > max ? tr().listMore(shown, items.length - max) : shown;
 }
 
-function hideError() {
-  $("error-banner").classList.add("hidden");
+function dateCopie(c: CopieSecurite): string {
+  return c.date ? formatDate(c.date, currentLang) : c.nom;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} o`;
-  const units = ["Ko", "Mo", "Go", "To"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
-}
-
-function summaryRow(label: string, value: string, tech = false): HTMLElement {
+function dataRow(label: string, value: string, tech = false): HTMLElement {
   const row = document.createElement("div");
-  row.className = "summary-row";
+  row.className = "data-row";
   const l = document.createElement("span");
   l.className = "label";
   l.textContent = label;
@@ -228,38 +298,29 @@ function summaryRow(label: string, value: string, tech = false): HTMLElement {
   return row;
 }
 
-/** Panneau d'avertissement ou de note. La marque de préfixe est un élément
- *  distinct : elle seule porte la couleur d'état (charte, § 11). */
-function noteItem(text: string, kind: "warning" | "note"): HTMLElement {
-  const el = document.createElement("div");
-  el.className = kind === "warning" ? "warning-item" : "note-item";
-  const mark = document.createElement("span");
-  mark.className = "mark";
-  mark.setAttribute("aria-hidden", "true");
-  mark.textContent = kind === "warning" ? "!" : "✓";
-  const body = document.createElement("span");
-  body.textContent = text;
-  el.append(mark, body);
-  return el;
-}
-
-/** Ligne de résumé dépliable : libellé et aperçu restent visibles, la liste
- *  complète (avec les tailles le cas échéant) s'ouvre au clic. */
-function detailsRow(label: string, items: { nom: string; detail?: string }[]): HTMLElement {
-  if (items.length === 0) return summaryRow(label, "-");
+function detailsRow(
+  label: string,
+  items: { nom: string; detail?: string }[],
+  summaryOverride?: string,
+): HTMLElement {
+  if (items.length === 0) {
+    return dataRow(label, summaryOverride ?? "-");
+  }
   const details = document.createElement("details");
-  details.className = "summary-details";
-  const resume = document.createElement("summary");
-  resume.className = "summary-row";
+  details.className = "data-details";
+
+  const summary = document.createElement("summary");
+  summary.className = "data-row";
   const l = document.createElement("span");
   l.className = "label";
   l.textContent = label;
   const v = document.createElement("span");
   v.className = "value";
-  v.textContent = listOrDash(items.map((i) => i.nom));
-  resume.append(l, v);
-  const liste = document.createElement("ul");
-  liste.className = "details-list";
+  v.textContent = summaryOverride ?? listOrDash(items.map((i) => i.nom));
+  summary.append(l, v);
+
+  const list = document.createElement("ul");
+  list.className = "details-list";
   for (const item of items) {
     const li = document.createElement("li");
     const nom = document.createElement("span");
@@ -267,66 +328,225 @@ function detailsRow(label: string, items: { nom: string; detail?: string }[]): H
     nom.textContent = item.nom;
     li.append(nom);
     if (item.detail) {
-      const detail = document.createElement("span");
-      detail.className = "details-meta";
-      detail.textContent = item.detail;
-      li.append(detail);
+      const meta = document.createElement("span");
+      meta.className = "details-meta";
+      meta.textContent = item.detail;
+      li.append(meta);
     }
-    liste.append(li);
+    list.append(li);
   }
-  details.append(resume, liste);
+
+  details.append(summary, list);
   return details;
 }
 
 const noms = (items: string[]) => items.map((nom) => ({ nom }));
 
-function listOrDash(items: string[], max = 4): string {
-  if (items.length === 0) return "-";
-  const shown = items.slice(0, max).join(", ");
-  return items.length > max ? `${shown}… (+${items.length - max})` : shown;
+function noticeRow(text: string, kind: "warning" | "note"): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "notice-row";
+  const mark = document.createElement("span");
+  mark.className = kind === "warning" ? "mark mark-warn" : "mark mark-accent";
+  mark.setAttribute("aria-hidden", "true");
+  mark.textContent = kind === "warning" ? "!" : "✓";
+  const body = document.createElement("span");
+  body.textContent = text;
+  row.append(mark, body);
+  return row;
 }
 
-/* ---------- Statut OBS (en-tête) ---------- */
+function syncNoticePanelVisibility(id: string) {
+  const el = $(id);
+  el.classList.toggle("hidden", el.children.length === 0);
+}
 
-const MSG_OBS_OUVERT =
-  "OBS est en cours d'exécution. Fermez OBS puis réessayez.";
+/* ---------- Navigation & Shell ---------- */
 
-/** Dernier statut connu, rafraîchi toutes les 5 s : c'est lui qui commande
- *  l'activation des commandes, pas seulement le texte d'en-tête. */
-let obsRunning = false;
-/** Mémorisé depuis l'aperçu de restauration, pour que le sondage puisse
- *  recalculer l'état de « Restaurer maintenant » sans écraser cette règle. */
-let restoreObsInstalled = true;
+const operationEnCours = () => ecranCourant === "progress";
 
-/** Pose ou retire le motif du verrou en tête d'un conteneur d'avertissements.
- *  Le motif est cloné depuis l'accueil : un seul texte à maintenir, dans
- *  index.html. Le marqueur `data-obs-lock` évite les doublons au fil du sondage
- *  et permet de le retirer sans toucher aux avertissements métier. */
+function updateNavState() {
+  const inProgress = operationEnCours();
+  $<HTMLButtonElement>("btn-brand-home").disabled = inProgress;
+
+  const navMap: Record<string, Screen> = {
+    "nav-home": "home",
+    "nav-backups": "backups",
+    "nav-settings": "settings",
+  };
+  for (const [id, target] of Object.entries(navMap)) {
+    const btn = $<HTMLButtonElement>(id);
+    btn.disabled = inProgress;
+    if (ecranCourant === target) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+  }
+}
+
+function updateWizardFooter() {
+  const footer = $("wizard-footer");
+  const isWizard = WIZARD_SCREENS.has(ecranCourant);
+  const hideForProgress = ecranCourant === "progress" && progressCancelHidden;
+  footer.classList.toggle("hidden", !isWizard || hideForProgress);
+
+  document
+    .querySelectorAll<HTMLElement>("#wizard-footer [data-footer-for]")
+    .forEach((group) => {
+      group.classList.toggle("hidden", group.dataset.footerFor !== ecranCourant);
+    });
+}
+
+function renderStepper() {
+  const stepper = $("wizard-stepper");
+  const shouldShow =
+    WIZARD_SCREENS.has(ecranCourant) &&
+    activeFlow !== null &&
+    activeFlow !== "update";
+
+  stepper.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  const t = tr();
+  const steps =
+    activeFlow === "backup"
+      ? [t.stepPreview, t.stepBackup, t.stepDone]
+      : [t.stepPreview, t.stepDevices, t.stepRestore, t.stepDone];
+
+  let activeIndex = 0;
+  if (activeFlow === "backup") {
+    if (ecranCourant === "backup-preview") activeIndex = 0;
+    else if (ecranCourant === "progress") activeIndex = 1;
+    else if (ecranCourant === "done") activeIndex = 2;
+  } else {
+    if (ecranCourant === "restore-preview") activeIndex = 0;
+    else if (ecranCourant === "remap") activeIndex = 1;
+    else if (ecranCourant === "progress") activeIndex = 2;
+    else if (ecranCourant === "done") activeIndex = 3;
+  }
+
+  stepper.replaceChildren(
+    ...steps.map((label, index) => {
+      const li = document.createElement("li");
+      li.className = "stepper-item";
+      const isDone = index < activeIndex;
+      const isActive = index === activeIndex;
+      if (isDone) li.classList.add("is-done");
+      if (isActive) {
+        li.classList.add("is-active");
+        li.setAttribute("aria-current", "step");
+      }
+
+      const num = document.createElement("span");
+      num.className = "stepper-num";
+      num.setAttribute("aria-hidden", "true");
+      num.textContent = isDone ? "✓" : String(index + 1).padStart(2, "0");
+
+      const text = document.createElement("span");
+      text.className = "stepper-label";
+      text.textContent = label;
+
+      li.append(num, text);
+      return li;
+    }),
+  );
+}
+
+function show(screen: Screen) {
+  ecranCourant = screen;
+  if (screen === "home" || screen === "backups" || screen === "settings") {
+    activeFlow = null;
+  }
+  for (const s of SCREENS) {
+    $(`screen-${s}`).classList.toggle("hidden", s !== screen);
+  }
+  $("workspace-inner").classList.toggle("is-home", screen === "home");
+  updateNavState();
+  renderStepper();
+  updateWizardFooter();
+  appliquerVerrouObs();
+  $<HTMLButtonElement>("btn-maj-installer").disabled = screen === "progress";
+  $("workspace").scrollTop = 0;
+  focusScreen(screen);
+}
+
+function focusScreen(screen: Screen) {
+  const section = $(`screen-${screen}`);
+  if (screen === "home") {
+    const backup = $<HTMLButtonElement>("btn-home-backup");
+    if (!backup.disabled) {
+      backup.focus({ preventScroll: true });
+      return;
+    }
+  }
+  const heading = section.querySelector<HTMLElement>("h1, h2");
+  const target = heading ?? section;
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+}
+
+/* ---------- Bandeau d'erreur ---------- */
+
+function formatError(err: ErrorState): string {
+  const t = tr();
+  switch (err.kind) {
+    case "backend":
+      return translateBackendError(err.raw, currentLang);
+    case "drop-invalid":
+      return t.dropInvalidFile;
+    case "remap-failed":
+      return t.remapAnalysisFailed(translateBackendError(err.raw, currentLang));
+    case "remap-empty":
+      return t.remapNoResult;
+  }
+}
+
+function renderErrorBanner() {
+  if (!activeError) {
+    $("error-banner").classList.add("hidden");
+    return;
+  }
+  $("error-text").textContent = formatError(activeError);
+  $("error-banner").classList.remove("hidden");
+}
+
+function showErrorState(err: ErrorState) {
+  activeError = err;
+  renderErrorBanner();
+}
+
+function showBackendError(raw: string) {
+  showErrorState({ kind: "backend", raw });
+}
+
+function hideError() {
+  activeError = null;
+  $("error-banner").classList.add("hidden");
+}
+
+/* ---------- Statut OBS & verrouillage ---------- */
+
 function majMotifVerrou(idConteneur: string, visible: boolean) {
   const conteneur = $(idConteneur);
-  const existant = conteneur.querySelector("[data-obs-lock]");
-  if (visible && !existant) {
-    const modele = $("home-obs-lock").querySelector(".warning-item");
-    if (!modele) return;
-    const motif = modele.cloneNode(true) as HTMLElement;
-    motif.dataset.obsLock = "";
-    conteneur.prepend(motif);
-  } else if (!visible && existant) {
+  const existant = conteneur.querySelector<HTMLElement>("[data-obs-lock]");
+  if (visible) {
+    if (existant) {
+      const span = existant.querySelector("span:last-child");
+      if (span) span.textContent = tr().homeObsLock;
+    } else {
+      const motif = noticeRow(tr().homeObsLock, "warning");
+      motif.dataset.obsLock = "";
+      conteneur.prepend(motif);
+    }
+  } else if (existant) {
     existant.remove();
   }
+  syncNoticePanelVisibility(idConteneur);
 }
 
-/** Verrouille tout ce qui mène à une écriture tant qu'OBS est ouvert : refuser
- *  au dernier moment ferait perdre à l'utilisateur ses choix de remappage. */
 function appliquerVerrouObs() {
-  for (const id of ["card-backup", "card-restore"]) {
-    const carte = $<HTMLButtonElement>(id);
-    carte.disabled = obsRunning;
-    // La classe double l'attribut : sous Blink, basculer `disabled` en JS ne
-    // fait pas recalculer le style des descendants de la carte (voir le
-    // commentaire de .card.verrouillee dans styles.css).
-    carte.classList.toggle("verrouillee", obsRunning);
-  }
+  $<HTMLButtonElement>("btn-home-backup").disabled = obsRunning;
+  $<HTMLButtonElement>("btn-home-restore").disabled = obsRunning;
   $<HTMLButtonElement>("btn-start-backup").disabled = obsRunning;
   $<HTMLButtonElement>("btn-start-restore").disabled =
     obsRunning || !restoreObsInstalled;
@@ -334,288 +554,460 @@ function appliquerVerrouObs() {
   document
     .querySelectorAll<HTMLButtonElement>(".btn-revenir")
     .forEach((b) => (b.disabled = obsRunning));
-  // Le bouton Annuler de l'écran de progression n'est jamais verrouillé ici :
-  // il reste utilisable même si OBS est lancé pendant une opération.
-  // Le motif suit l'utilisateur : encart de l'accueil, ou note en tête des
-  // avertissements de l'écran de résumé, sinon le bouton grisé reste inexpliqué.
+
   $("home-obs-lock").classList.toggle("hidden", !obsRunning || ecranCourant !== "home");
   majMotifVerrou("backup-warnings", obsRunning && ecranCourant === "backup-preview");
   majMotifVerrou("restore-warnings", obsRunning && ecranCourant === "restore-preview");
-  // L'écran de remappage n'est atteignable qu'OBS fermé, mais OBS peut être
-  // lancé pendant que l'utilisateur y confirme ses périphériques.
   majMotifVerrou("remap-warnings", obsRunning && ecranCourant === "remap");
   majMotifVerrou("backups-warnings", obsRunning && ecranCourant === "backups");
 }
 
-async function refreshObsStatus(): Promise<ObsInfo | null> {
+function renderObsStatus() {
   const status = $("obs-status");
-  function updateStatus(text: string, className: string) {
-    if (status.dataset.statusText === text && status.className === className) {
-      return;
-    }
-    status.dataset.statusText = text;
-    status.className = className;
-    if (text.startsWith("✓ ") || text.startsWith("! ")) {
-      const mark = document.createElement("span");
-      mark.className = "mark";
-      mark.setAttribute("aria-hidden", "true");
-      mark.textContent = text[0];
-      const body = document.createElement("span");
-      body.textContent = text.slice(2);
-      status.replaceChildren(mark, body);
-    } else {
-      status.textContent = text;
-    }
+  const textEl = $("obs-status-text");
+  const t = tr();
+
+  if (!obsChecked) {
+    status.className = "obs-status";
+    status.removeAttribute("title");
+    textEl.textContent = t.obsChecking;
+  } else if (obsDetectFailed) {
+    status.className = "obs-status warn";
+    status.removeAttribute("title");
+    textEl.textContent = t.obsDetectError;
+  } else if (lastObsInfo?.running) {
+    status.className = "obs-status warn";
+    status.title = t.obsRunningDetail;
+    textEl.textContent = t.obsRunningShort;
+  } else if (lastObsInfo?.config_dir) {
+    status.className = "obs-status ok";
+    status.removeAttribute("title");
+    textEl.textContent = t.obsDetected(lastObsInfo.version);
+  } else {
+    status.className = "obs-status warn";
+    status.removeAttribute("title");
+    textEl.textContent = t.obsNotFound;
   }
 
+  renderHomeMeta();
+  renderArchivePanel();
+  renderSettingsAbout();
+}
+
+async function refreshObsStatus(): Promise<ObsInfo | null> {
   try {
     const info = await invoke<ObsInfo>("detect_obs");
-    if (info.running) {
-      updateStatus("! OBS est ouvert - fermez-le avant toute opération", "obs-status warn");
-    } else if (info.config_dir) {
-      updateStatus(`✓ OBS ${info.version ?? ""} détecté`.trim(), "obs-status ok");
-    } else {
-      updateStatus("OBS non détecté sur cet ordinateur", "obs-status warn");
-    }
+    obsChecked = true;
+    obsDetectFailed = false;
+    lastObsInfo = info;
     obsRunning = info.running;
+    renderObsStatus();
     appliquerVerrouObs();
     return info;
   } catch {
-    updateStatus("Impossible de détecter OBS", "obs-status warn");
-    // Détection en échec : ne pas verrouiller l'app sur un doute, les gardes
-    // côté Rust restent le dernier rempart.
+    obsChecked = true;
+    obsDetectFailed = true;
+    lastObsInfo = null;
     obsRunning = false;
+    renderObsStatus();
     appliquerVerrouObs();
     return null;
   }
 }
 
-/** Statut frais juste avant d'agir : le sondage laisse une fenêtre de 5 s
- *  pendant laquelle OBS a pu être lancé. Affiche l'erreur le cas échéant. */
 async function obsBloqueLOperation(): Promise<boolean> {
   const info = await refreshObsStatus();
   if (info?.running) {
-    showError(MSG_OBS_OUVERT);
+    showBackendError(MSG_OBS_OUVERT);
     return true;
   }
   return false;
 }
 
+/* ---------- Accueil : panneau archive & métadonnées ---------- */
+
+function renderHomeMeta() {
+  const t = tr();
+  $("home-config-label").textContent = t.homeConfigLabel;
+  const pathEl = $("home-config-path");
+  if (lastObsInfo?.config_dir) {
+    pathEl.textContent = lastObsInfo.config_dir;
+    pathEl.classList.remove("is-missing");
+  } else {
+    pathEl.textContent = obsChecked ? t.homeConfigMissing : t.obsChecking;
+    pathEl.classList.add("is-missing");
+  }
+
+  $("home-update-status").textContent = reglageMaj.verifier_au_demarrage
+    ? t.homeUpdateOn
+    : t.homeUpdateOff;
+  $("btn-home-settings").textContent = t.homeUpdateLink;
+}
+
+function renderArchivePanel() {
+  const t = tr();
+  const filename = `OBS-${todayIsoDate()}.obsbackup`;
+  $("archive-filename").textContent = filename;
+  $("archive-tree-root").textContent = filename;
+  $("archive-version").textContent = lastObsInfo?.version
+    ? `OBS ${lastObsInfo.version}`
+    : t.archiveHeaderFallback;
+  $("archive-tree-scenes").textContent = t.archiveTreeScenes;
+  $("archive-tree-profiles").textContent = t.archiveTreeProfiles;
+  $("archive-tree-plugins").textContent = t.archiveTreePlugins;
+  $("archive-tree-media").textContent = t.archiveTreeMedia;
+  $("archive-footer-included").textContent = t.archiveFooterIncluded;
+  $("archive-footer-excluded").textContent = t.archiveFooterExcluded;
+}
+
 /* ---------- Progression ---------- */
 
-// Doit rester identique à backup::MSG_ANNULATION côté Rust : c'est ainsi
-// qu'une annulation volontaire est distinguée d'une vraie erreur.
-const MSG_ANNULATION = "Opération annulée.";
-
-let annulationDemandee = false;
-
 function setProgress(percent: number) {
-  $("progress-bar").style.transform = `scaleX(${percent / 100})`;
-  $("progress-track").setAttribute("aria-valuenow", String(Math.round(percent)));
+  const clamped = Math.max(0, Math.min(100, percent));
+  $("progress-bar").style.transform = `scaleX(${clamped / 100})`;
+  $("progress-track").setAttribute("aria-valuenow", String(Math.round(clamped)));
+  $("progress-percent").textContent = formatPercent(clamped, currentLang);
 }
 
-/** Réinitialise l'écran de progression, bouton Annuler compris. */
-function resetProgress(title: string) {
+function setProgressCancelVisible(visible: boolean) {
+  progressCancelHidden = !visible;
+  $("btn-cancel-operation").classList.toggle("hidden", !visible);
+  updateWizardFooter();
+}
+
+function renderProgressText() {
+  const t = tr();
+  if (activeFlow === "backup") {
+    $("progress-title").textContent = t.progressBackupTitle;
+  } else if (activeFlow === "restore") {
+    $("progress-title").textContent = t.progressRestoreTitle;
+  } else if (activeFlow === "update") {
+    $("progress-title").textContent = t.progressUpdateTitle;
+  }
+
+  if (annulationDemandee) {
+    $("progress-message").textContent = t.progressCancelling;
+    return;
+  }
+  if (!lastProgress) {
+    $("progress-step").textContent = t.progressPreparing;
+    $("progress-message").textContent = t.progressPreparing;
+    return;
+  }
+  const stepLabel = t.stepLabels[lastProgress.step] ?? lastProgress.step;
+  $("progress-step").textContent = stepLabel;
+  $("progress-message").textContent = translateProgressMessage(
+    lastProgress.step,
+    lastProgress.message,
+    currentLang,
+  );
+}
+
+function resetProgress(flow: "backup" | "restore" | "update") {
+  activeFlow = flow;
   annulationDemandee = false;
-  $("progress-title").textContent = title;
+  lastProgress = null;
   setProgress(0);
-  $("progress-message").textContent = "Préparation…";
   const btn = $<HTMLButtonElement>("btn-cancel-operation");
   btn.disabled = false;
-  btn.classList.remove("hidden");
+  setProgressCancelVisible(flow !== "update");
+  renderProgressText();
 }
 
-const STEP_LABELS: Record<string, string> = {
-  scan: "Analyse",
-  config: "Configuration",
-  assets: "Assets",
-  plugins: "Plugins",
-  finalize: "Finalisation",
-  verify: "Vérification",
-  extract: "Extraction",
-  rewrite: "Mise à jour des scènes",
-  remap: "Périphériques",
-  swap: "Mise en place",
-  warning: "Avertissement",
-  maj: "Mise à jour",
-};
-
-listen<Progress>("streampod://progress", (event) => {
+void listen<Progress>("streampod://progress", (event) => {
   const p = event.payload;
+  lastProgress = p;
   const percent = p.total > 0 ? Math.min(100, (p.current / p.total) * 100) : 0;
   setProgress(percent);
-  // La bascule de configuration est le point de non-retour : l'annulation
-  // serait ignorée côté Rust, on retire donc le bouton.
   if (p.step === "swap") {
-    $("btn-cancel-operation").classList.add("hidden");
+    setProgressCancelVisible(false);
   }
-  if (annulationDemandee) {
-    return; // Ne pas écraser « Annulation en cours… ».
-  }
-  const label = STEP_LABELS[p.step] ?? p.step;
-  $("progress-message").textContent = `${label} - ${p.message}`;
+  renderProgressText();
 });
 
 function demanderAnnulation() {
   annulationDemandee = true;
-  const btn = $<HTMLButtonElement>("btn-cancel-operation");
-  btn.disabled = true;
-  $("progress-message").textContent = "Annulation en cours…";
+  $<HTMLButtonElement>("btn-cancel-operation").disabled = true;
+  renderProgressText();
   void invoke("cancel_operation");
 }
 
 /* ---------- Parcours : sauvegarde ---------- */
+
+function metricCell(label: string, count: number, sub?: string): HTMLElement {
+  const cell = document.createElement("div");
+  cell.className = "metric-cell";
+  const l = document.createElement("span");
+  l.className = "metric-label";
+  l.textContent = label;
+  const v = document.createElement("span");
+  v.className = "metric-value";
+  v.textContent = String(count);
+  if (sub) {
+    const s = document.createElement("span");
+    s.className = "metric-sub";
+    s.textContent = sub;
+    v.append(s);
+  }
+  cell.append(l, v);
+  return cell;
+}
+
+function renderBackupPreview(preview: BackupPreview) {
+  const t = tr();
+  const totalSize = formatBytes(preview.asset_total_size, currentLang);
+
+  $("backup-metrics").replaceChildren(
+    metricCell(t.metricScenes, preview.scene_collections.length),
+    metricCell(t.metricProfiles, preview.profiles.length),
+    metricCell(t.metricPlugins, preview.plugins.length),
+    metricCell(t.metricMedia, preview.asset_count, totalSize),
+  );
+
+  const rows: HTMLElement[] = [
+    dataRow(t.labelConfigDir, preview.config_dir, true),
+    dataRow(t.labelObsVersion, preview.obs_version ?? t.labelUnknown, true),
+    detailsRow(
+      t.labelSceneCollections(preview.scene_collections.length),
+      noms(preview.scene_collections),
+    ),
+    detailsRow(t.labelProfiles(preview.profiles.length), noms(preview.profiles)),
+    detailsRow(
+      t.labelThirdPartyPlugins(preview.plugins.length),
+      preview.plugins.map((p) => ({
+        nom: p.name,
+        detail: formatBytes(p.size, currentLang),
+      })),
+    ),
+    detailsRow(
+      t.backupAssetsRowLabel(preview.asset_count),
+      preview.assets.map((a) => ({
+        nom: a.chemin,
+        detail: formatBytes(a.taille, currentLang),
+      })),
+      t.backupAssetsRowSummary(preview.asset_count, preview.asset_dirs, totalSize),
+    ),
+  ];
+
+  if (preview.fonts.length > 0) {
+    rows.push(detailsRow(t.labelFonts(preview.fonts.length), noms(preview.fonts)));
+  }
+
+  $("backup-summary").replaceChildren(...rows);
+
+  const warnings = $("backup-warnings");
+  warnings.replaceChildren();
+  if (preview.browser_sources > 0) {
+    warnings.append(noticeRow(t.backupBrowserWarning(preview.browser_sources), "warning"));
+  }
+  if (preview.excluded_assets.length > 0) {
+    warnings.append(
+      noticeRow(
+        t.backupExcludedWarning(
+          preview.excluded_assets.length,
+          listOrDash(preview.excluded_assets, 3),
+        ),
+        "warning",
+      ),
+    );
+  }
+  if (preview.missing_assets.length > 0) {
+    warnings.append(
+      noticeRow(
+        t.backupMissingWarning(
+          preview.missing_assets.length,
+          listOrDash(preview.missing_assets, 3),
+        ),
+        "warning",
+      ),
+    );
+  }
+  syncNoticePanelVisibility("backup-warnings");
+}
 
 async function startBackupFlow() {
   hideError();
   if (await obsBloqueLOperation()) return;
   try {
     const preview = await invoke<BackupPreview>("backup_preview");
-    const summary = $("backup-summary");
-    summary.replaceChildren(
-      summaryRow("Configuration OBS", preview.config_dir, true),
-      summaryRow("Version d'OBS", preview.obs_version ?? "inconnue", true),
-      ...(preview.fonts.length > 0
-        ? [detailsRow(`Polices utilisées (${preview.fonts.length})`, noms(preview.fonts))]
-        : []),
-      detailsRow(
-        `Collections de scènes (${preview.scene_collections.length})`,
-        noms(preview.scene_collections),
-      ),
-      detailsRow(`Profils (${preview.profiles.length})`, noms(preview.profiles)),
-      detailsRow(
-        `Plugins tiers (${preview.plugins.length})`,
-        preview.plugins.map((p) => ({ nom: p.name, detail: formatBytes(p.size) })),
-      ),
-      detailsRow(
-        `Fichiers d'assets (${preview.assets.length})`,
-        preview.assets.map((a) => ({ nom: a.chemin, detail: formatBytes(a.taille) })),
-      ),
-      summaryRow(
-        "Assets (images, vidéos, sons…)",
-        `${preview.asset_count} fichier(s)` +
-          (preview.asset_dirs > 0
-            ? `, dont ${preview.asset_dirs} dossier(s) de diaporama ou de playlist`
-            : "") +
-          ` - ${formatBytes(preview.asset_total_size)}`,
-      ),
-    );
-    const warnings = $("backup-warnings");
-    warnings.replaceChildren();
-    if (preview.browser_sources > 0) {
-      warnings.append(
-        noteItem(
-          `${preview.browser_sources} source(s) navigateur (overlays StreamElements, ` +
-            `Streamlabs…) seront sauvegardées avec leur URL, qui peut contenir un ` +
-            `token privé. Ne partagez cette sauvegarde qu'avec des personnes de confiance.`,
-          "warning",
-        ),
-      );
-    }
-    if (preview.excluded_assets.length > 0) {
-      warnings.append(
-        noteItem(
-          `Par sécurité, ${preview.excluded_assets.length} fichier(s) référencé(s) par vos ` +
-            `scènes ne seront pas inclus (programmes, fichiers de configuration ou de ` +
-            `secrets) : ` +
-            listOrDash(preview.excluded_assets, 3),
-          "warning",
-        ),
-      );
-    }
-    if (preview.missing_assets.length > 0) {
-      warnings.append(
-        noteItem(
-          `${preview.missing_assets.length} fichier(s) référencé(s) par vos scènes sont ` +
-            `introuvables sur le disque et ne seront pas inclus : ` +
-            listOrDash(preview.missing_assets, 3),
-          "warning",
-        ),
-      );
-    }
+    lastBackupPreview = preview;
+    activeFlow = "backup";
+    renderBackupPreview(preview);
     show("backup-preview");
   } catch (e) {
-    showError(String(e));
+    showBackendError(String(e));
   }
 }
 
 async function runBackup() {
   hideError();
   if (await obsBloqueLOperation()) return;
-  const date = new Date().toISOString().slice(0, 10);
+  const t = tr();
   const outputPath = await save({
-    title: "Enregistrer la sauvegarde OBS",
-    defaultPath: `OBS-${date}.obsbackup`,
-    filters: [{ name: "Sauvegarde OBS", extensions: ["obsbackup"] }],
+    title: t.dialogSaveTitle,
+    defaultPath: `OBS-${todayIsoDate()}.obsbackup`,
+    filters: [{ name: t.dialogFilterName, extensions: ["obsbackup"] }],
   });
   if (!outputPath) return;
 
-  resetProgress("Sauvegarde en cours…");
+  resetProgress("backup");
   show("progress");
 
   try {
     const result = await invoke<BackupSummary>("backup_create", { outputPath });
-    $("done-title").textContent = "Sauvegarde terminée !";
-    $("done-details").replaceChildren(
-      summaryRow("Fichier créé", result.output_path, true),
-      summaryRow("Taille", formatBytes(result.file_size), true),
-      summaryRow("Contenu", `${result.scene_collections} collection(s) de scènes, ` +
-        `${result.profiles} profil(s), ${result.plugins} plugin(s), ${result.assets} asset(s)`),
-    );
-    $("done-notes").replaceChildren(
-      noteItem(
-        "Votre clé de stream et vos comptes connectés n'ont pas été inclus dans ce fichier.",
-        "note",
-      ),
-      noteItem(
-        "Conservez ce fichier sur une clé USB ou un cloud : c'est tout ce qu'il faut pour " +
-          "retrouver votre OBS ailleurs.",
-        "note",
-      ),
-    );
+    lastDoneState = { kind: "backup", result };
     setRevealTarget({ path: result.output_path, kind: "file" });
+    renderDoneScreen(lastDoneState);
     show("done");
   } catch (e) {
+    const raw = String(e);
     show("home");
-    // Annulation volontaire : retour à l'accueil sans bandeau d'erreur.
-    if (String(e) !== MSG_ANNULATION) {
-      showError(String(e));
+    if (raw !== MSG_ANNULATION) {
+      showBackendError(raw);
     }
   }
 }
 
-/* ---------- Écran « Terminé » : ouverture dans l'explorateur ---------- */
-
-// L'écran « Terminé » est partagé par les deux parcours et sa barre d'actions
-// n'est pas reconstruite : la cible doit être redéfinie à chaque passage, sinon
-// le fichier d'une sauvegarde resterait ouvrable après une restauration.
-type RevealTarget = { path: string; kind: "file" | "dir" } | null;
-
-let revealTarget: RevealTarget = null;
+/* ---------- Écran « Terminé » ---------- */
 
 function setRevealTarget(target: RevealTarget) {
   revealTarget = target;
-  $("btn-reveal").classList.toggle("hidden", target === null);
+  const btn = $("btn-reveal");
+  btn.classList.toggle("hidden", target === null);
+  if (target) {
+    btn.textContent =
+      target.kind === "dir" ? tr().btnRevealDir : tr().btnRevealFile;
+  }
+}
+
+function renderDoneScreen(state: DoneState) {
+  const t = tr();
+  const details = $("done-details");
+  const notes = $("done-notes");
+
+  if (state.kind === "backup") {
+    const r = state.result;
+    $("done-title").textContent = t.doneBackupTitle;
+    details.replaceChildren(
+      dataRow(t.labelFileCreated, r.output_path, true),
+      dataRow(t.labelSize, formatBytes(r.file_size, currentLang), true),
+      dataRow(
+        t.labelContents,
+        t.doneBackupContents(r.scene_collections, r.profiles, r.plugins, r.assets),
+      ),
+    );
+    notes.replaceChildren(
+      noticeRow(t.doneBackupNoteNoSecrets, "note"),
+      noticeRow(t.doneBackupNoteKeepSafe, "note"),
+    );
+  } else {
+    const r = state.result;
+    $("done-title").textContent = t.doneRestoreTitle;
+    details.replaceChildren(
+      dataRow(
+        t.labelRestored,
+        t.doneRestoreContents(r.scene_collections, r.profiles, r.assets_restored),
+      ),
+    );
+    if (r.assets_dir) {
+      details.append(dataRow(t.labelAssetsDir, r.assets_dir, true));
+    }
+    if (r.previous_config_backup) {
+      details.append(dataRow(t.labelPreviousConfig, r.previous_config_backup, true));
+    }
+
+    notes.replaceChildren();
+    if (r.plugins.length > 0) {
+      notes.append(noticeRow(t.doneRestorePluginsNote(r.plugins.join(", ")), "warning"));
+    }
+    if (r.scripts.length > 0) {
+      notes.append(noticeRow(t.doneRestoreScriptsNote(r.scripts.join(" · ")), "warning"));
+    }
+    if (r.sources_remappees > 0) {
+      notes.append(noticeRow(t.doneRestoreRemappedNote(r.sources_remappees), "note"));
+    }
+    if (state.unchangedNames.length > 0) {
+      const translated = state.unchangedNames.map((n) =>
+        translateDeviceFallback(n, currentLang),
+      );
+      notes.append(noticeRow(t.doneRestoreUnchangedNote(translated.join(", ")), "warning"));
+    }
+    notes.append(noticeRow(t.doneRestoreStreamKeyNote, "warning"));
+  }
+
+  $("done-notes-panel").classList.toggle("hidden", notes.children.length === 0);
+  setRevealTarget(revealTarget);
 }
 
 /* ---------- Parcours : restauration ---------- */
 
-let selectedBackupPath: string | null = null;
+function renderRestorePreview(path: string, preview: RestorePreview) {
+  const t = tr();
+  const m = preview.manifest;
+
+  $("restore-archive-name").textContent = basename(path);
+  $("restore-archive-size").textContent = formatBytes(
+    preview.backup_file_size,
+    currentLang,
+  );
+
+  const summary = $("restore-summary");
+  summary.replaceChildren(
+    dataRow(t.labelBackupPath, path, true),
+    dataRow(t.labelCreatedAt, formatDate(m.created_at, currentLang), true),
+    dataRow(t.labelSourceObsVersion, m.obs_version ?? t.labelUnknown, true),
+    detailsRow(
+      t.labelSceneCollections(m.scene_collections.length),
+      noms(m.scene_collections),
+    ),
+    detailsRow(t.labelProfiles(m.profiles.length), noms(m.profiles)),
+    detailsRow(
+      t.labelPlugins(m.plugins.length),
+      m.plugins.map((p) => ({
+        nom: p.name,
+        detail: formatBytes(p.size, currentLang),
+      })),
+    ),
+    detailsRow(
+      t.labelMedia(m.assets.length),
+      m.assets.map((a) => ({
+        nom: translateAssetFallback(a.file_name, currentLang),
+        detail: formatBytes(a.size, currentLang),
+      })),
+    ),
+  );
+
+  for (const s of preview.services) {
+    summary.append(
+      dataRow(
+        t.labelProfileService(s.profil),
+        [s.service, s.serveur].filter(Boolean).join(" · ") || s.type_service || "-",
+      ),
+    );
+  }
+
+  const warnings = $("restore-warnings");
+  warnings.replaceChildren(
+    ...preview.warnings.map((w) =>
+      noticeRow(translateRestoreWarning(w, currentLang), "warning"),
+    ),
+  );
+  syncNoticePanelVisibility("restore-warnings");
+}
 
 async function startRestoreFlow() {
   hideError();
   if (await obsBloqueLOperation()) return;
+  const t = tr();
   const path = await open({
-    title: "Choisir une sauvegarde OBS",
+    title: t.dialogOpenTitle,
     multiple: false,
-    filters: [{ name: "Sauvegarde OBS", extensions: ["obsbackup"] }],
+    filters: [{ name: t.dialogFilterName, extensions: ["obsbackup"] }],
   });
   if (!path || typeof path !== "string") return;
   await ouvrirSauvegarde(path);
 }
 
-/** Aperçu de restauration d'une sauvegarde : choisie dans la boîte de
- *  dialogue, ouverte par double-clic ou déposée sur la fenêtre. */
 async function ouvrirSauvegarde(path: string) {
   hideError();
   if (await obsBloqueLOperation()) return;
@@ -625,64 +1017,112 @@ async function ouvrirSauvegarde(path: string) {
     const preview = await invoke<RestorePreview>("restore_preview", {
       backupPath: path,
     });
-    const m = preview.manifest;
-    const created = m.created_at ? new Date(m.created_at).toLocaleString("fr-FR") : "?";
-    const summary = $("restore-summary");
-    summary.replaceChildren(
-      summaryRow("Sauvegarde", path, true),
-      summaryRow("Créée le", created, true),
-      summaryRow("Version d'OBS d'origine", m.obs_version ?? "inconnue", true),
-      detailsRow(
-        `Collections de scènes (${m.scene_collections.length})`,
-        noms(m.scene_collections),
-      ),
-      detailsRow(`Profils (${m.profiles.length})`, noms(m.profiles)),
-      detailsRow(
-        `Plugins (${m.plugins.length})`,
-        m.plugins.map((p) => ({ nom: p.name, detail: formatBytes(p.size) })),
-      ),
-      detailsRow(
-        `Assets (${m.assets.length})`,
-        m.assets.map((a) => ({ nom: a.file_name, detail: formatBytes(a.size) })),
-      ),
-      summaryRow("Taille du fichier", formatBytes(preview.backup_file_size), true),
-    );
-    for (const s of preview.services) {
-      summary.append(
-        summaryRow(
-          `Diffusion du profil ${s.profil}`,
-          [s.service, s.serveur].filter(Boolean).join(" · ") || s.type_service || "-",
-        ),
-      );
-    }
-    const warnings = $("restore-warnings");
-    warnings.replaceChildren(...preview.warnings.map((w) => noteItem(w, "warning")));
+    lastRestorePreview = { path, preview };
     restoreObsInstalled = preview.obs_installed;
-    appliquerVerrouObs();
+    activeFlow = "restore";
+    renderRestorePreview(path, preview);
     show("restore-preview");
   } catch (e) {
-    showError(String(e));
+    showBackendError(String(e));
   }
 }
 
 /* ---------- Remappage des périphériques ---------- */
 
-const FAMILLE_LABELS: Record<Famille, string> = {
-  entree_audio: "Entrée audio",
-  sortie_audio: "Sortie audio",
-  video: "Vidéo / webcam",
-};
+function familyLabel(famille: Famille): string {
+  const t = tr();
+  switch (famille) {
+    case "entree_audio":
+      return t.familyAudioInput;
+    case "sortie_audio":
+      return t.familyAudioOutput;
+    case "video":
+      return t.familyVideo;
+  }
+}
 
-let currentRemapReport: RemapReport | null = null;
-let remapChoices: RemapChoice[] = [];
+function remapRow(
+  assoc: Association,
+  index: number,
+  preservedValue?: string,
+): HTMLElement {
+  const t = tr();
+  const row = document.createElement("div");
+  row.className = "remap-row";
 
-/** Avant de restaurer : diagnostic en lecture seule des périphériques.
- *  S'il n'y a rien à confirmer, la restauration démarre directement. */
+  const head = document.createElement("div");
+  head.className = "remap-row-head";
+  const title = document.createElement("h3");
+  title.className = "remap-row-title";
+  title.textContent = translateDeviceFallback(assoc.ancien_nom, currentLang);
+  const badge = document.createElement("span");
+  badge.className = "tag";
+  badge.textContent = familyLabel(assoc.famille);
+  head.append(title, badge);
+
+  const usage = document.createElement("p");
+  usage.className = "remap-usage";
+  const exemples = [
+    ...new Set(
+      assoc.sources.map((s) => translateDeviceFallback(s.source, currentLang)),
+    ),
+  ];
+  usage.textContent = t.remapUsedBy(assoc.occurrences, listOrDash(exemples, 3));
+
+  const control = document.createElement("div");
+  control.className = "remap-control";
+  const label = document.createElement("label");
+  label.textContent = t.remapUseOnPc;
+  label.htmlFor = `remap-select-${index}`;
+
+  const select = document.createElement("select");
+  select.className = "remap-select";
+  select.id = `remap-select-${index}`;
+  select.dataset.index = String(index);
+
+  const keep = document.createElement("option");
+  keep.value = "";
+  keep.textContent =
+    assoc.candidats.length === 0 ? t.remapNoCompatible : t.remapLeaveUnchanged;
+  select.append(keep);
+
+  for (const c of assoc.candidats) {
+    const opt = document.createElement("option");
+    opt.value = c.id;
+    opt.textContent = translateDeviceFallback(c.nom, currentLang);
+    select.append(opt);
+  }
+  if (assoc.candidats.length === 0) {
+    select.disabled = true;
+  } else if (preservedValue) {
+    select.value = preservedValue;
+  }
+
+  control.append(label, select);
+  row.append(head, usage, control);
+  return row;
+}
+
+function renderRemapScreen(report: RemapReport, preserveSelection = false) {
+  const existingValues = new Map<number, string>();
+  if (preserveSelection) {
+    document
+      .querySelectorAll<HTMLSelectElement>("#remap-list select")
+      .forEach((sel) => {
+        existingValues.set(Number(sel.dataset.index), sel.value);
+      });
+  }
+  $("remap-title").textContent = tr().remapTitle(report.a_confirmer.length);
+  $("remap-list").replaceChildren(
+    ...report.a_confirmer.map((assoc, i) =>
+      remapRow(assoc, i, existingValues.get(i)),
+    ),
+  );
+}
+
 async function prepareRestore() {
   if (!selectedBackupPath) return;
   hideError();
-  // Avant le diagnostic : inutile de faire confirmer des périphériques si la
-  // restauration sera refusée à l'arrivée.
   if (await obsBloqueLOperation()) return;
   currentRemapReport = null;
   remapChoices = [];
@@ -693,15 +1133,12 @@ async function prepareRestore() {
       backupPath: selectedBackupPath,
     });
   } catch (e) {
-    showError(
-      `L'analyse des périphériques a échoué. La restauration n'a pas démarré : ` +
-        `réessayez avant de continuer. (${String(e)})`,
-    );
+    showErrorState({ kind: "remap-failed", raw: String(e) });
     return;
   }
 
   if (!report) {
-    showError("L'analyse des périphériques n'a retourné aucun résultat.");
+    showErrorState({ kind: "remap-empty" });
     return;
   }
   if (report.a_confirmer.length === 0) {
@@ -713,69 +1150,6 @@ async function prepareRestore() {
   show("remap");
 }
 
-function remapItem(assoc: Association, index: number): HTMLElement {
-  const item = document.createElement("div");
-  item.className = "remap-item";
-
-  const header = document.createElement("div");
-  header.className = "remap-item-header";
-  const title = document.createElement("h3");
-  title.className = "remap-item-title";
-  title.textContent = assoc.ancien_nom;
-  const badge = document.createElement("span");
-  badge.className = "remap-badge";
-  badge.textContent = FAMILLE_LABELS[assoc.famille];
-  header.append(title, badge);
-
-  const usage = document.createElement("p");
-  usage.className = "remap-usage";
-  const exemples = [...new Set(assoc.sources.map((s) => s.source))];
-  usage.textContent =
-    (assoc.occurrences === 1
-      ? "Utilisé par 1 source : "
-      : `Utilisé par ${assoc.occurrences} sources : `) + listOrDash(exemples, 3);
-
-  const choice = document.createElement("div");
-  choice.className = "remap-choice";
-  const label = document.createElement("label");
-  label.className = "label";
-  label.textContent = "Utiliser sur ce PC :";
-  label.htmlFor = `remap-select-${index}`;
-  const select = document.createElement("select");
-  select.className = "remap-select";
-  select.id = `remap-select-${index}`;
-  select.dataset.index = String(index);
-  const keep = document.createElement("option");
-  keep.value = "";
-  keep.textContent = "Laisser cette source inchangée";
-  select.append(keep);
-  for (const c of assoc.candidats) {
-    const opt = document.createElement("option");
-    opt.value = c.id;
-    opt.textContent = c.nom;
-    select.append(opt);
-  }
-  if (assoc.candidats.length === 0) {
-    keep.textContent = "Aucun périphérique compatible détecté - laisser inchangé";
-    select.disabled = true;
-  }
-  choice.append(label, select);
-
-  item.append(header, usage, choice);
-  return item;
-}
-
-function renderRemapScreen(report: RemapReport) {
-  const n = report.a_confirmer.length;
-  $("remap-title").textContent =
-    n === 1
-      ? "1 périphérique est à confirmer sur ce PC"
-      : `${n} périphériques sont à confirmer sur ce PC`;
-  $("remap-list").replaceChildren(...report.a_confirmer.map(remapItem));
-}
-
-/** Lit les listes déroulantes : seuls les remplacements explicitement
- *  choisis sont retenus, « Laisser inchangé » ne produit aucun choix. */
 function collectRemapChoices(): RemapChoice[] {
   const report = currentRemapReport;
   if (!report) return [];
@@ -799,7 +1173,7 @@ async function runRestore() {
   if (!selectedBackupPath) return;
   if (await obsBloqueLOperation()) return;
 
-  resetProgress("Restauration en cours…");
+  resetProgress("restore");
   show("progress");
 
   try {
@@ -807,213 +1181,201 @@ async function runRestore() {
       backupPath: selectedBackupPath,
       choix: remapChoices,
     });
-    $("done-title").textContent = "Restauration terminée !";
-    const details = $("done-details");
-    details.replaceChildren(
-      summaryRow(
-        "Restauré",
-        `${result.scene_collections} collection(s) de scènes, ${result.profiles} profil(s), ` +
-          `${result.assets_restored} asset(s)`,
-      ),
-    );
-    if (result.assets_dir) {
-      details.append(summaryRow("Assets déposés dans", result.assets_dir, true));
-    }
-    if (result.previous_config_backup) {
-      details.append(
-        summaryRow("Ancienne configuration conservée dans", result.previous_config_backup, true),
-      );
-    }
+    const unchangedNames = (currentRemapReport?.a_confirmer ?? [])
+      .filter(
+        (a) =>
+          !remapChoices.some(
+            (c) => c.famille === a.famille && c.ancien_id === a.ancien_id,
+          ),
+      )
+      .map((a) => a.ancien_nom);
 
-    const notes = $("done-notes");
-    notes.replaceChildren();
-    if (result.plugins.length > 0) {
-      notes.append(
-        noteItem(
-          `Par sécurité, les plugins ne sont jamais installés automatiquement. ` +
-            `Réinstallez-les depuis obsproject.com/forum/list/plugins.35 : ` +
-            result.plugins.join(", "),
-          "warning",
-        ),
-      );
-    }
-    if (result.scripts.length > 0) {
-      notes.append(
-        noteItem(
-          `Par sécurité, les scripts ne sont jamais réactivés automatiquement. ` +
-            `Scripts à réactiver dans Outils → Scripts : ` +
-            result.scripts.join(" · "),
-          "warning",
-        ),
-      );
-    }
-    if (result.sources_remappees > 0) {
-      notes.append(
-        noteItem(
-          result.sources_remappees === 1
-            ? "1 source utilise maintenant le périphérique choisi pour ce PC."
-            : `${result.sources_remappees} sources utilisent maintenant les périphériques choisis pour ce PC.`,
-          "note",
-        ),
-      );
-    }
-    // Périphériques laissés inchangés à l'écran de remappage : leur ancien
-    // identifiant n'existe pas sur ce PC, ils restent à régler dans OBS.
-    const inchanges = (currentRemapReport?.a_confirmer ?? []).filter(
-      (a) =>
-        !remapChoices.some(
-          (c) => c.famille === a.famille && c.ancien_id === a.ancien_id,
-        ),
-    );
-    if (inchanges.length > 0) {
-      notes.append(
-        noteItem(
-          `Restent à vérifier dans OBS (sources laissées inchangées) : ` +
-            inchanges.map((a) => a.ancien_nom).join(", ") +
-            `. Choisissez un périphérique dans les propriétés de ces sources.`,
-          "warning",
-        ),
-      );
-    }
-    notes.append(
-      noteItem(
-        "Dernière étape : ouvrez OBS et reconnectez votre compte ou re-saisissez votre clé " +
-          "de stream (Paramètres → Flux). Elle n'est jamais enregistrée dans la sauvegarde.",
-        "warning",
-      ),
-    );
+    lastDoneState = { kind: "restore", result, unchangedNames };
     setRevealTarget(
       result.assets_dir ? { path: result.assets_dir, kind: "dir" } : null,
     );
+    renderDoneScreen(lastDoneState);
+    void refreshCopiesBadge();
     show("done");
   } catch (e) {
+    const raw = String(e);
     show("home");
-    // Annulation volontaire : retour à l'accueil sans bandeau d'erreur.
-    if (String(e) !== MSG_ANNULATION) {
-      showError(String(e));
+    if (raw !== MSG_ANNULATION) {
+      showBackendError(raw);
     }
   }
 }
 
 /* ---------- Copies de sécurité ---------- */
 
-function dateCopie(c: CopieSecurite): string {
-  return c.date ? new Date(c.date).toLocaleString("fr-FR") : c.nom;
+function updateCopiesBadge(count: number) {
+  const badge = $("nav-backups-count");
+  badge.textContent = String(count);
+  badge.classList.toggle("hidden", count === 0);
 }
 
-function backupItem(c: CopieSecurite): HTMLElement {
-  const item = document.createElement("div");
-  item.className = "remap-item";
-  const header = document.createElement("div");
-  header.className = "remap-item-header";
-  const titre = document.createElement("h3");
-  titre.className = "remap-item-title tech";
-  titre.textContent = dateCopie(c);
-  const taille = document.createElement("span");
-  taille.className = "remap-badge tech";
-  taille.textContent = formatBytes(c.taille);
-  header.append(titre, taille);
+async function refreshCopiesBadge() {
+  try {
+    const copies = await invoke<CopieSecurite[]>("lister_copies_securite");
+    lastCopies = copies;
+    updateCopiesBadge(copies.length);
+  } catch {
+    // Non bloquant au démarrage.
+  }
+}
+
+function copyRow(c: CopieSecurite): HTMLElement {
+  const t = tr();
+  const row = document.createElement("div");
+  row.className = "copy-row";
+
+  const info = document.createElement("div");
+  info.className = "copy-info";
+  const head = document.createElement("div");
+  head.className = "copy-head";
+  const date = document.createElement("span");
+  date.className = "copy-date";
+  date.textContent = dateCopie(c);
+  const size = document.createElement("span");
+  size.className = "tag";
+  size.textContent = formatBytes(c.taille, currentLang);
+  head.append(date, size);
+
   const chemin = document.createElement("p");
-  chemin.className = "remap-usage tech";
+  chemin.className = "copy-path";
   chemin.textContent = c.chemin;
+  info.append(head, chemin);
+
   const actions = document.createElement("div");
-  actions.className = "backup-actions";
+  actions.className = "copy-actions";
   const revenir = document.createElement("button");
   revenir.type = "button";
-  revenir.className = "btn secondary btn-revenir";
-  revenir.textContent = "Revenir à cette configuration";
+  revenir.className = "btn secondary btn-sm btn-revenir";
+  revenir.textContent = t.btnRevertCopy;
   revenir.disabled = obsRunning;
   revenir.addEventListener("click", () => void revenirACopie(c));
+
   const jeter = document.createElement("button");
   jeter.type = "button";
-  jeter.className = "btn secondary";
-  jeter.textContent = "Mettre à la corbeille";
+  jeter.className = "link-btn btn-trash";
+  jeter.textContent = t.btnTrashCopy;
   jeter.addEventListener("click", () => void jeterCopie(c));
+
   actions.append(revenir, jeter);
-  item.append(header, chemin, actions);
-  return item;
+  row.append(info, actions);
+  return row;
 }
 
-async function afficherCopies(note?: HTMLElement) {
+function renderCopiesScreen() {
+  const t = tr();
+  const listEl = $("backups-list");
+  if (lastCopies.length === 0) {
+    const panel = document.createElement("div");
+    panel.className = "panel empty-state";
+    const h3 = document.createElement("h3");
+    h3.className = "empty-title";
+    h3.textContent = t.backupsEmptyTitle;
+    const p = document.createElement("p");
+    p.className = "empty-desc";
+    p.textContent = t.backupsEmptyDesc;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn secondary";
+    btn.textContent = t.btnBackHome;
+    btn.addEventListener("click", () => {
+      hideError();
+      show("home");
+    });
+    panel.append(h3, p, btn);
+    listEl.replaceChildren(panel);
+  } else {
+    const panel = document.createElement("div");
+    panel.className = "panel";
+    const rows = document.createElement("div");
+    rows.className = "panel-rows";
+    rows.append(...lastCopies.map(copyRow));
+    panel.append(rows);
+    listEl.replaceChildren(panel);
+  }
+
+  const warnings = $("backups-warnings");
+  warnings.replaceChildren();
+  if (lastCopiesFeedback) {
+    const date = dateCopie(lastCopiesFeedback.copie);
+    const text =
+      lastCopiesFeedback.kind === "reverted"
+        ? t.revertedNote(date, lastCopiesFeedback.prev)
+        : t.trashedNote(date);
+    warnings.append(noticeRow(text, "note"));
+  }
+  syncNoticePanelVisibility("backups-warnings");
+  appliquerVerrouObs();
+}
+
+async function afficherCopies(feedback: CopiesFeedback | null = null) {
   hideError();
   try {
     const copies = await invoke<CopieSecurite[]>("lister_copies_securite");
-    const liste = $("backups-list");
-    if (copies.length === 0) {
-      const vide = document.createElement("p");
-      vide.className = "remap-intro";
-      vide.textContent = "Aucune copie de sécurité sur cet ordinateur pour l'instant.";
-      liste.replaceChildren(vide);
-    } else {
-      liste.replaceChildren(...copies.map(backupItem));
-    }
-    $("backups-warnings").replaceChildren(...(note ? [note] : []));
+    lastCopies = copies;
+    lastCopiesFeedback = feedback;
+    updateCopiesBadge(copies.length);
+    renderCopiesScreen();
     show("backups");
   } catch (e) {
-    showError(String(e));
+    showBackendError(String(e));
   }
 }
 
 async function revenirACopie(c: CopieSecurite) {
   hideError();
   if (await obsBloqueLOperation()) return;
-  const confirme = await ask(
-    `Votre configuration OBS actuelle sera remplacée par celle du ${dateCopie(c)}. ` +
-      `Elle sera elle-même conservée comme copie de sécurité.`,
-    {
-      title: "Revenir à cette configuration ?",
-      kind: "warning",
-      okLabel: "Revenir",
-      cancelLabel: "Annuler",
-    },
-  );
+  const t = tr();
+  const date = dateCopie(c);
+  const confirme = await ask(t.confirmRevertBody(date), {
+    title: t.confirmRevertTitle,
+    kind: "warning",
+    okLabel: t.confirmRevertOk,
+    cancelLabel: t.btnCancel,
+  });
   if (!confirme) return;
   try {
-    const ancienne = await invoke<string | null>("revenir_a_copie", { chemin: c.chemin });
-    await afficherCopies(
-      noteItem(
-        `Configuration du ${dateCopie(c)} remise en place.` +
-          (ancienne ? ` L'ancienne configuration est conservée dans ${ancienne}.` : ""),
-        "note",
-      ),
-    );
+    const ancienne = await invoke<string | null>("revenir_a_copie", {
+      chemin: c.chemin,
+    });
+    await afficherCopies({ kind: "reverted", copie: c, prev: ancienne });
   } catch (e) {
-    showError(String(e));
+    showBackendError(String(e));
   }
 }
 
 async function jeterCopie(c: CopieSecurite) {
   hideError();
+  const t = tr();
+  const date = dateCopie(c);
   const confirme = await ask(
-    `La copie du ${dateCopie(c)} (${formatBytes(c.taille)}) sera placée dans la corbeille ` +
-      `Windows, d'où vous pourrez encore la récupérer.`,
+    t.confirmTrashBody(date, formatBytes(c.taille, currentLang)),
     {
-      title: "Mettre cette copie à la corbeille ?",
+      title: t.confirmTrashTitle,
       kind: "warning",
-      okLabel: "Mettre à la corbeille",
-      cancelLabel: "Annuler",
+      okLabel: t.confirmTrashOk,
+      cancelLabel: t.btnCancel,
     },
   );
   if (!confirme) return;
   try {
     await invoke("jeter_copie", { chemin: c.chemin });
-    await afficherCopies(noteItem(`Copie du ${dateCopie(c)} placée dans la corbeille.`, "note"));
+    await afficherCopies({ kind: "trashed", copie: c });
   } catch (e) {
-    showError(String(e));
+    showBackendError(String(e));
   }
 }
 
-/* ---------- Ouverture directe : double-clic, glisser-déposer ---------- */
-
-/** Pendant une opération, une nouvelle sauvegarde ne doit rien interrompre. */
-const operationEnCours = () => ecranCourant === "progress";
+/* ---------- Glisser-déposer ---------- */
 
 function deposerFichier(chemin: string | undefined) {
   if (!chemin || operationEnCours()) return;
   if (!chemin.toLowerCase().endsWith(".obsbackup")) {
-    showError(
-      "Ce fichier n'est pas une sauvegarde StreamPod : déposez un fichier .obsbackup.",
-    );
+    showErrorState({ kind: "drop-invalid" });
     return;
   }
   void ouvrirSauvegarde(chemin);
@@ -1032,77 +1394,99 @@ function ecouterGlisserDeposer() {
   });
 }
 
-/* ---------- Mise à jour ---------- */
+/* ---------- Mises à jour ---------- */
 
-let reglageMaj: ReglageMaj = { verifier_au_demarrage: true };
-
-function afficherEtatMaj(texte?: string, succes = false) {
-  const actif = reglageMaj.verifier_au_demarrage;
-  $("maj-etat-texte").classList.toggle("succes", succes);
-  $("maj-etat-texte").textContent =
-    texte ??
-    `Recherche de mises à jour au démarrage ${actif ? "activée" : "désactivée"}`;
-  $("btn-maj-basculer").textContent = actif ? "Désactiver" : "Activer";
-}
-
-function afficherBanniereMaj(infos: InfosMaj) {
-  $("maj-titre").textContent = `Version ${infos.version} disponible`;
-  $("maj-notes").textContent = (infos.notes ?? "").replace(/\*\*/g, "").trim();
-  $("btn-maj-installer").classList.remove("hidden");
-  $("btn-maj-release").classList.add("hidden");
+function renderUpdateBanner() {
+  if (!pendingUpdate || !updateBannerVisible) {
+    $("banniere-maj").classList.add("hidden");
+    return;
+  }
+  const t = tr();
+  $("maj-titre").textContent = t.updateTitle(pendingUpdate.version);
+  $("maj-notes").textContent = (pendingUpdate.notes ?? "")
+    .replace(/\*\*/g, "")
+    .trim();
+  $("btn-maj-installer").classList.toggle("hidden", updateFallbackManual);
+  $("btn-maj-release").classList.toggle("hidden", !updateFallbackManual);
   $("banniere-maj").classList.remove("hidden");
 }
 
-/** Au démarrage (`manuel` faux), un échec réseau reste silencieux. */
+function renderSettingsUpdates() {
+  const t = tr();
+  $<HTMLInputElement>("setting-auto-update").checked =
+    reglageMaj.verifier_au_demarrage;
+
+  const statusEl = $("settings-update-status");
+  statusEl.classList.toggle("is-ok", settingsUpdateState === "up-to-date");
+  if (settingsUpdateState === "checking") {
+    statusEl.textContent = t.settingsChecking;
+  } else if (settingsUpdateState === "up-to-date") {
+    statusEl.textContent = t.settingsUpToDate;
+  } else {
+    statusEl.textContent = "";
+  }
+  renderHomeMeta();
+}
+
 async function rechercherMaj(manuel: boolean) {
-  const btn = $<HTMLButtonElement>("btn-maj-rechercher");
+  const btn = $<HTMLButtonElement>("btn-settings-check-update");
   btn.disabled = true;
-  if (manuel) afficherEtatMaj("Recherche en cours…");
+  if (manuel) {
+    settingsUpdateState = "checking";
+    renderSettingsUpdates();
+  }
   try {
-    const infos = await invoke<InfosMaj | null>("verifier_mise_a_jour", { manuel });
+    const infos = await invoke<InfosMaj | null>("verifier_mise_a_jour", {
+      manuel,
+    });
     if (infos) {
-      afficherBanniereMaj(infos);
-      afficherEtatMaj();
+      pendingUpdate = infos;
+      updateFallbackManual = false;
+      updateBannerVisible = true;
+      renderUpdateBanner();
+      settingsUpdateState = "idle";
+      renderSettingsUpdates();
     } else {
-      afficherEtatMaj(manuel ? "✓ StreamPod est à jour" : undefined, manuel);
+      settingsUpdateState = manuel ? "up-to-date" : "idle";
+      renderSettingsUpdates();
     }
   } catch (e) {
-    afficherEtatMaj();
-    showError(String(e));
+    settingsUpdateState = "idle";
+    renderSettingsUpdates();
+    if (manuel) showBackendError(String(e));
   } finally {
     btn.disabled = false;
   }
 }
 
-async function basculerReglageMaj() {
-  const reglage = { verifier_au_demarrage: !reglageMaj.verifier_au_demarrage };
+async function setAutoUpdate(enabled: boolean) {
+  const prev = reglageMaj.verifier_au_demarrage;
+  const reglage: ReglageMaj = { verifier_au_demarrage: enabled };
   try {
     await invoke("ecrire_reglage_maj", { reglage });
     reglageMaj = reglage;
-    afficherEtatMaj();
+    renderSettingsUpdates();
   } catch (e) {
-    showError(String(e));
+    $<HTMLInputElement>("setting-auto-update").checked = prev;
+    showBackendError(String(e));
   }
 }
 
 async function installerMaj() {
   if (operationEnCours()) return;
   hideError();
-  resetProgress("Mise à jour en cours…");
-  $("btn-cancel-operation").classList.add("hidden");
-  $("banniere-maj").classList.add("hidden");
+  resetProgress("update");
+  updateBannerVisible = false;
+  renderUpdateBanner();
   show("progress");
   try {
-    // En cas de succès, StreamPod se ferme et la nouvelle version démarre.
     await invoke("appliquer_mise_a_jour");
   } catch (e) {
     show("home");
-    showError(String(e));
-    // Quel que soit l'échec (lecture seule, clé exFAT, antivirus…), le
-    // téléchargement manuel reste possible : jamais d'utilisateur bloqué.
-    $("btn-maj-installer").classList.add("hidden");
-    $("btn-maj-release").classList.remove("hidden");
-    $("banniere-maj").classList.remove("hidden");
+    showBackendError(String(e));
+    updateFallbackManual = true;
+    updateBannerVisible = true;
+    renderUpdateBanner();
   }
 }
 
@@ -1110,47 +1494,278 @@ async function initialiserMaj() {
   try {
     reglageMaj = await invoke<ReglageMaj>("lire_reglage_maj");
   } catch {
-    // Réglage illisible : valeur par défaut (activé).
+    // Réglage illisible : activé par défaut.
   }
-  afficherEtatMaj();
+  renderSettingsUpdates();
   if (reglageMaj.verifier_au_demarrage) void rechercherMaj(false);
+}
+
+/* ---------- Réglages & Langue ---------- */
+
+function renderSettingsAbout() {
+  const t = tr();
+  $("settings-version-val").textContent = infosApp ? infosApp.version : "-";
+  $("settings-mode-val").textContent = infosApp
+    ? infosApp.mode === "installe"
+      ? t.settingsModeInstalled
+      : t.settingsModePortable
+    : "-";
+  const obsPathEl = $("settings-obs-path-val");
+  if (lastObsInfo?.config_dir) {
+    obsPathEl.textContent = lastObsInfo.config_dir;
+    obsPathEl.classList.add("tech");
+  } else {
+    obsPathEl.textContent = obsChecked ? t.homeConfigMissing : t.obsChecking;
+    obsPathEl.classList.remove("tech");
+  }
+}
+
+function renderLanguageControls() {
+  const t = tr();
+  $("settings-lang-desc").textContent = t.settingsLangDesc(etatLangue.systeme);
+  $("btn-lang-auto").textContent = t.settingsLangAuto;
+  $("btn-lang-fr").textContent = t.settingsLangFr;
+  $("btn-lang-en").textContent = t.settingsLangEn;
+
+  const activeChoice = etatLangue.choix ?? "auto";
+  document
+    .querySelectorAll<HTMLButtonElement>("#lang-segmented [data-lang]")
+    .forEach((btn) => {
+      const checked = btn.dataset.lang === activeChoice;
+      btn.setAttribute("aria-checked", String(checked));
+      btn.tabIndex = checked ? 0 : -1;
+    });
+}
+
+function applyTranslations() {
+  const t = tr();
+  document.documentElement.lang = currentLang;
+  document.title = t.appTitle;
+
+  // Barre supérieure
+  $("main-nav").setAttribute("aria-label", t.navAriaLabel);
+  $("nav-home").textContent = t.navHome;
+  $("nav-backups-label").textContent = t.navBackups;
+  $("nav-settings").textContent = t.navSettings;
+
+  // Bandeaux
+  $("btn-maj-plus-tard").textContent = t.updateLater;
+  $("btn-maj-release").textContent = t.updateDownloadPage;
+  $("btn-maj-installer").textContent = t.updateInstall;
+  $("error-close").textContent = t.close;
+
+  // Accueil
+  $("home-heading").textContent = t.homeHeading;
+  $("home-lead-before").textContent = t.homeLead;
+  $("home-lead-after").textContent =
+    t.homeLeadAfter.startsWith(",") || t.homeLeadAfter.startsWith(".")
+      ? t.homeLeadAfter
+      : ` ${t.homeLeadAfter}`;
+  $("home-obs-lock-text").textContent = t.homeObsLock;
+  $("btn-home-backup-label").textContent = t.homeBtnBackup;
+  $("btn-home-restore-label").textContent = t.homeBtnRestore;
+  $("home-drop-prefix").textContent = t.homeDropHintPrefix;
+  $("home-drop-suffix").textContent = t.homeDropHintSuffix;
+
+  // Aperçu sauvegarde
+  $("backup-preview-title").textContent = t.backupPreviewTitle;
+  $("backup-preview-lead").textContent = t.backupPreviewLead;
+  $("backup-excluded-note").textContent = t.archiveFooterExcluded;
+
+  // Aperçu restauration
+  $("restore-preview-title").textContent = t.restorePreviewTitle;
+  $("restore-preview-lead").textContent = t.restorePreviewLead;
+
+  // Remappage
+  $("remap-intro").textContent = t.remapIntro;
+
+  // Copies de sécurité
+  $("backups-title").textContent = t.backupsTitle;
+  $("backups-intro").textContent = t.backupsIntro;
+
+  // Réglages
+  $("settings-title").textContent = t.settingsTitle;
+  $("settings-lead").textContent = t.settingsLead;
+  $("settings-lang-title").textContent = t.settingsLangLabel;
+  $("settings-updates-title").textContent = t.settingsUpdatesLabel;
+  $("settings-updates-toggle-label").textContent = t.settingsUpdatesToggle;
+  $("settings-updates-desc").textContent = t.settingsUpdatesDesc;
+  $("btn-settings-check-update").textContent = t.settingsCheckNow;
+  $("settings-about-title").textContent = t.settingsAboutLabel;
+  $("settings-version-label").textContent = t.settingsVersionLabel;
+  $("settings-mode-label").textContent = t.settingsModeLabel;
+  $("settings-obs-path-label").textContent = t.settingsObsPathLabel;
+
+  // Pied assistant
+  $("btn-backup-cancel").textContent = t.btnCancel;
+  $("btn-start-backup").textContent = t.btnChooseAndBackup;
+  $("btn-restore-cancel").textContent = t.btnCancel;
+  $("btn-start-restore").textContent = t.btnRestoreNow;
+  $("btn-remap-back").textContent = t.btnBack;
+  $("btn-continue-restore").textContent = t.btnContinueRestore;
+  $("btn-cancel-operation").textContent = t.btnCancel;
+  $("btn-done-home").textContent = t.btnBackHome;
+
+  // Voile glisser-déposer
+  $("drop-overlay-prefix").textContent = t.dropOverlayPrefix;
+  $("drop-overlay-suffix").textContent = t.dropOverlaySuffix;
+
+  // Régions dynamiques
+  renderObsStatus();
+  renderUpdateBanner();
+  renderErrorBanner();
+  renderStepper();
+  renderLanguageControls();
+  renderSettingsUpdates();
+  renderSettingsAbout();
+
+  if (lastBackupPreview) renderBackupPreview(lastBackupPreview);
+  if (lastRestorePreview) {
+    renderRestorePreview(lastRestorePreview.path, lastRestorePreview.preview);
+  }
+  if (currentRemapReport) renderRemapScreen(currentRemapReport, true);
+  if (ecranCourant === "progress") renderProgressText();
+  if (lastDoneState) renderDoneScreen(lastDoneState);
+  if (ecranCourant === "backups") renderCopiesScreen();
+  appliquerVerrouObs();
+}
+
+async function selectLanguage(choice: LangChoice) {
+  hideError();
+  try {
+    const next = await invoke<EtatLangue>("ecrire_reglage_langue", {
+      langue: choice,
+    });
+    etatLangue = next;
+    currentLang = next.active;
+    applyTranslations();
+  } catch (e) {
+    showBackendError(String(e));
+  }
+}
+
+async function initLanguage() {
+  try {
+    etatLangue = await invoke<EtatLangue>("lire_etat_langue");
+    currentLang = etatLangue.active;
+  } catch {
+    const fallbackLocale = navigator.language || "en-US";
+    etatLangue = {
+      active: resolveLocaleTag(fallbackLocale),
+      choix: null,
+      systeme: fallbackLocale,
+    };
+    currentLang = etatLangue.active;
+  }
+  applyTranslations();
 }
 
 /* ---------- Câblage ---------- */
 
 window.addEventListener("DOMContentLoaded", () => {
-  $("card-backup").addEventListener("click", startBackupFlow);
-  $("card-restore").addEventListener("click", startRestoreFlow);
-  $("btn-start-backup").addEventListener("click", runBackup);
-  $("btn-start-restore").addEventListener("click", prepareRestore);
+  // Application synchrone immédiate avant résolution IPC pour éviter tout flash.
+  applyTranslations();
+
+  // Topbar & navigation
+  $("btn-brand-home").addEventListener("click", () => {
+    if (operationEnCours()) return;
+    hideError();
+    show("home");
+    void refreshObsStatus();
+  });
+  $("nav-home").addEventListener("click", () => {
+    if (operationEnCours()) return;
+    hideError();
+    show("home");
+    void refreshObsStatus();
+  });
+  $("nav-backups").addEventListener("click", () => {
+    if (operationEnCours()) return;
+    void afficherCopies();
+  });
+  $("nav-settings").addEventListener("click", () => {
+    if (operationEnCours()) return;
+    hideError();
+    renderLanguageControls();
+    renderSettingsUpdates();
+    renderSettingsAbout();
+    show("settings");
+  });
+  $("btn-home-settings").addEventListener("click", () => {
+    hideError();
+    renderLanguageControls();
+    renderSettingsUpdates();
+    renderSettingsAbout();
+    show("settings");
+  });
+
+  // Parcours principaux
+  $("btn-home-backup").addEventListener("click", () => void startBackupFlow());
+  $("btn-home-restore").addEventListener("click", () => void startRestoreFlow());
+  $("btn-start-backup").addEventListener("click", () => void runBackup());
+  $("btn-start-restore").addEventListener("click", () => void prepareRestore());
   $("btn-continue-restore").addEventListener("click", () => {
     remapChoices = collectRemapChoices();
     void runRestore();
   });
+  $("btn-cancel-operation").addEventListener("click", demanderAnnulation);
+  $("btn-reveal").addEventListener("click", () => {
+    if (!revealTarget) return;
+    const { path, kind } = revealTarget;
+    const ouverture = kind === "dir" ? openPath(path) : revealItemInDir(path);
+    ouverture.catch((e) => showBackendError(String(e)));
+  });
+
+  // Bandeaux
   $("error-close").addEventListener("click", () => {
     hideError();
     focusScreen(ecranCourant);
   });
-  $("btn-open-backups").addEventListener("click", () => void afficherCopies());
-  $("btn-cancel-operation").addEventListener("click", demanderAnnulation);
   $("btn-maj-installer").addEventListener("click", () => void installerMaj());
-  $("btn-maj-plus-tard").addEventListener("click", () =>
-    $("banniere-maj").classList.add("hidden"),
-  );
-  $("btn-maj-release").addEventListener("click", () => {
-    invoke("ouvrir_page_release").catch((e) => showError(String(e)));
+  $("btn-maj-plus-tard").addEventListener("click", () => {
+    updateBannerVisible = false;
+    renderUpdateBanner();
   });
-  $("btn-maj-basculer").addEventListener("click", () => void basculerReglageMaj());
-  $("btn-maj-rechercher").addEventListener("click", () => void rechercherMaj(true));
-  $("btn-reveal").addEventListener("click", () => {
-    if (!revealTarget) return;
-    const { path, kind } = revealTarget;
-    // Un dossier s'ouvre directement, un fichier est sélectionné dans son dossier.
-    const ouverture = kind === "dir" ? openPath(path) : revealItemInDir(path);
-    // Le chemin peut avoir disparu entre-temps : on prévient sans casser l'écran.
-    ouverture.catch((e) => showError(String(e)));
+  $("btn-maj-release").addEventListener("click", () => {
+    invoke("ouvrir_page_release").catch((e) => showBackendError(String(e)));
   });
 
+  // Réglages : langue
+  const langButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>("#lang-segmented [data-lang]"),
+  );
+  langButtons.forEach((btn, idx) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.lang;
+      const choice: LangChoice = val === "fr" || val === "en" ? val : null;
+      void selectLanguage(choice);
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const nextIdx =
+        e.key === "ArrowRight"
+          ? (idx + 1) % langButtons.length
+          : (idx - 1 + langButtons.length) % langButtons.length;
+      const target = langButtons[nextIdx];
+      target.focus();
+      const val = target.dataset.lang;
+      const choice: LangChoice = val === "fr" || val === "en" ? val : null;
+      void selectLanguage(choice);
+    });
+  });
+
+  // Réglages : mises à jour
+  $<HTMLInputElement>("setting-auto-update").addEventListener("change", (e) => {
+    const checked = (e.currentTarget as HTMLInputElement).checked;
+    void setAutoUpdate(checked);
+  });
+  $("btn-settings-check-update").addEventListener(
+    "click",
+    () => void rechercherMaj(true),
+  );
+
+  // Boutons data-goto
   document.querySelectorAll<HTMLElement>("[data-goto]").forEach((el) => {
     el.addEventListener("click", () => {
       hideError();
@@ -1159,24 +1774,31 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  void refreshObsStatus();
-  void initialiserMaj();
-  ecouterGlisserDeposer();
-  // Double-clic sur un .obsbackup : au lancement, ou renvoyé par une 2e
-  // instance vers cette fenêtre (plugin single-instance).
-  void invoke<string | null>("fichier_au_lancement").then((chemin) => {
-    if (chemin) void ouvrirSauvegarde(chemin);
+  // Initialisation asynchrone : langue d'abord, puis état app/OBS/mises à jour/copies.
+  void initLanguage().then(() => {
+    void invoke<InfosApp>("infos_application")
+      .then((infos) => {
+        infosApp = infos;
+        renderSettingsAbout();
+      })
+      .catch(() => {
+        // Non bloquant.
+      });
+    void refreshObsStatus();
+    void initialiserMaj();
+    void refreshCopiesBadge();
+    ecouterGlisserDeposer();
+
+    void invoke<string | null>("fichier_au_lancement").then((chemin) => {
+      if (chemin) void ouvrirSauvegarde(chemin);
+    });
+    void listen<string>("streampod://ouvrir", (event) => {
+      if (!operationEnCours()) void ouvrirSauvegarde(event.payload);
+    });
   });
-  void listen<string>("streampod://ouvrir", (event) => {
-    if (!operationEnCours()) void ouvrirSauvegarde(event.payload);
-  });
-  // Le statut OBS (ouvert/fermé) se rafraîchit périodiquement, sauf pendant une
-  // sauvegarde ou une restauration : le bandeau est alors masqué par l'écran de
-  // progression, et le backend a déjà vérifié qu'OBS était fermé au démarrage.
+
   setInterval(() => {
-    if (!$("screen-progress").classList.contains("hidden")) {
-      return;
-    }
+    if (operationEnCours()) return;
     void refreshObsStatus();
   }, 5000);
 });

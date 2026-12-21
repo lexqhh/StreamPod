@@ -3,231 +3,387 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>StreamPod - Sauvegarde OBS</title>
+    <title>StreamPod</title>
     <link rel="icon" type="image/png" href="/src/assets/streampod-favicon.png" />
     <script type="module" src="/src/main.ts" defer></script>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
 
   <body>
-    <main class="app">
-      <header class="app-header">
-        <div class="brand">
-          <!-- Le logo est décoratif : le nom est toujours présent en texte. -->
-          <img class="brand-logo" src="/src/assets/streampod-logo.png" alt="" />
-          <div>
-            <h1>Stream<span class="brand-accent">Pod</span></h1>
-            <p class="tagline">Votre OBS complet, dans un seul fichier.</p>
+    <div class="app-shell">
+      <!-- Barre supérieure fixe -->
+      <header class="topbar">
+        <div class="topbar-inner">
+          <button type="button" id="btn-brand-home" class="brand-btn" aria-label="StreamPod">
+            <img class="brand-logo" src="/src/assets/streampod-logo.png" alt="" />
+            <span class="brand-name">Stream<span class="brand-accent">Pod</span></span>
+          </button>
+
+          <nav id="main-nav" class="nav-links" aria-label="Navigation principale">
+            <button type="button" id="nav-home" class="nav-link" data-nav="home" aria-current="page">
+              Accueil
+            </button>
+            <button type="button" id="nav-backups" class="nav-link" data-nav="backups">
+              <span id="nav-backups-label">Copies de sécurité</span>
+              <span id="nav-backups-count" class="nav-count hidden" aria-hidden="true"></span>
+            </button>
+            <button type="button" id="nav-settings" class="nav-link" data-nav="settings">
+              Réglages
+            </button>
+          </nav>
+
+          <div id="obs-status" class="obs-status" aria-live="polite">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="obs-status-text">Recherche d'OBS…</span>
           </div>
         </div>
-        <!-- aria-live : le statut change tout seul au fil du sondage, et il
-             commande l'activation des boutons - il doit être annoncé. -->
-        <div id="obs-status" class="obs-status" aria-live="polite">Recherche d'OBS…</div>
       </header>
 
-      <div id="error-banner" class="error-banner hidden" role="alert">
-        <span class="mark" aria-hidden="true">✕</span>
-        <span id="error-text"></span>
-        <button type="button" id="error-close" class="link-btn">Fermer</button>
-      </div>
-
-      <!-- Mise à jour disponible ; piloté par afficherBanniereMaj(). -->
-      <div id="banniere-maj" class="maj-banner hidden" role="status">
-        <div class="maj-contenu">
-          <p id="maj-titre" class="maj-titre"></p>
-          <p id="maj-notes" class="maj-notes"></p>
-        </div>
-        <div class="maj-actions">
-          <button id="btn-maj-plus-tard" class="btn secondary" type="button">Plus tard</button>
-          <button id="btn-maj-release" class="btn secondary hidden" type="button">
-            Ouvrir la page de téléchargement
-          </button>
-          <button id="btn-maj-installer" class="btn primary" type="button">Mettre à jour</button>
-        </div>
-      </div>
-
-      <!-- Accueil -->
-      <section id="screen-home" class="screen">
-        <div class="cards">
-          <button type="button" id="card-backup" class="card"
-            aria-labelledby="card-backup-title" aria-describedby="card-backup-desc">
-            <svg
-              class="card-icon"
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <span id="card-backup-title" class="card-title">Sauvegarder mon OBS</span>
-            <p id="card-backup-desc">
-              Scènes, profils, paramètres, liste de vos plugins et assets
-              réunis dans un fichier <code>.obsbackup</code>, prêt pour une clé
-              USB.
-            </p>
-          </button>
-          <button type="button" id="card-restore" class="card"
-            aria-labelledby="card-restore-title" aria-describedby="card-restore-desc">
-            <svg
-              class="card-icon"
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-            <span id="card-restore-title" class="card-title">Restaurer une sauvegarde</span>
-            <p id="card-restore-desc">
-              Choisissez un fichier <code>.obsbackup</code> et retrouvez votre
-              configuration complète sur cet ordinateur.
-            </p>
-          </button>
-        </div>
-        <!-- Motif du verrouillage des deux cartes ; piloté par appliquerVerrouObs(). -->
-        <div id="home-obs-lock" class="warnings hidden">
-          <div class="warning-item">
-            <span class="mark" aria-hidden="true">!</span>
-            <span
-              >OBS est ouvert. Fermez OBS pour sauvegarder ou restaurer votre
-              configuration.</span
-            >
+      <!-- Bandeaux globaux fixes -->
+      <div class="banners">
+        <div id="banniere-maj" class="banner banner-update hidden" role="status">
+          <div class="banner-inner">
+            <div class="banner-lead">
+              <span class="dot dot-accent" aria-hidden="true"></span>
+              <div class="maj-contenu">
+                <p id="maj-titre" class="maj-titre"></p>
+                <p id="maj-notes" class="maj-notes"></p>
+              </div>
+            </div>
+            <div class="maj-actions">
+              <button id="btn-maj-plus-tard" class="btn secondary btn-sm" type="button">
+                Plus tard
+              </button>
+              <button id="btn-maj-release" class="btn secondary btn-sm hidden" type="button">
+                Ouvrir la page de téléchargement
+              </button>
+              <button id="btn-maj-installer" class="btn primary btn-sm" type="button">
+                Mettre à jour
+              </button>
+            </div>
           </div>
         </div>
-        <div class="home-links">
-          <button id="btn-open-backups" class="link-btn" type="button">
-            Copies de sécurité
-          </button>
-        </div>
-        <!-- Seule requête réseau de l'app : toujours visible, désactivable. -->
-        <p class="maj-etat">
-          <span id="maj-etat-texte">Recherche de mises à jour au démarrage activée</span>
-          <span aria-hidden="true">·</span>
-          <button id="btn-maj-basculer" class="link-btn" type="button">Désactiver</button>
-          <span aria-hidden="true">·</span>
-          <button id="btn-maj-rechercher" class="link-btn" type="button">Rechercher maintenant</button>
-        </p>
-        <p class="privacy-note">
-          <span class="included">✓ 100&nbsp;% local · tout ce qu'il faut pour retrouver votre OBS</span>
-          <span class="excluded">✕ Jamais votre clé de stream ni vos mots de passe</span>
-        </p>
-      </section>
 
-      <!-- Résumé avant sauvegarde -->
-      <section id="screen-backup-preview" class="screen hidden">
-        <h2>Prêt à sauvegarder</h2>
-        <div id="backup-summary" class="summary"></div>
-        <div id="backup-warnings" class="warnings"></div>
-        <p class="privacy-note">
-          <span class="excluded">✕ Jamais votre clé de stream ni vos mots de passe</span>
-        </p>
-        <div class="actions">
-          <button type="button" class="btn secondary" data-goto="home">Annuler</button>
-          <button type="button" id="btn-start-backup" class="btn primary">
-            Choisir l'emplacement et sauvegarder
-          </button>
+        <div id="error-banner" class="banner banner-error hidden" role="alert">
+          <div class="banner-inner">
+            <div class="banner-lead">
+              <span class="mark mark-danger" aria-hidden="true">✕</span>
+              <span id="error-text" class="error-text"></span>
+            </div>
+            <button type="button" id="error-close" class="link-btn">Fermer</button>
+          </div>
         </div>
-      </section>
+      </div>
 
-      <!-- Résumé avant restauration -->
-      <section id="screen-restore-preview" class="screen hidden">
-        <h2>Prêt à restaurer</h2>
-        <div id="restore-summary" class="summary"></div>
-        <div id="restore-warnings" class="warnings"></div>
-        <div class="actions">
-          <button type="button" class="btn secondary" data-goto="home">Annuler</button>
-          <button type="button" id="btn-start-restore" class="btn primary">
-            Restaurer maintenant
-          </button>
-        </div>
-      </section>
+      <!-- Zone de travail défilante -->
+      <main id="workspace" class="workspace">
+        <div id="workspace-inner" class="workspace-inner is-home">
+          <!-- Fil d'étapes réel pour les parcours assistant -->
+          <ol id="wizard-stepper" class="stepper hidden"></ol>
 
-      <!-- Remappage des périphériques -->
-      <section id="screen-remap" class="screen hidden">
-        <h2 id="remap-title">Périphériques à confirmer</h2>
-        <p class="remap-intro">
-          Ces périphériques de la sauvegarde n'existent pas sur ce PC.
-          Choisissez leur remplaçant, ou laissez-les inchangés pour les régler
-          plus tard dans OBS. Rien n'est modifié sans votre confirmation.
-        </p>
-        <div id="remap-list" class="remap-list"></div>
-        <!-- Motif du verrou si OBS est lancé pendant la confirmation ; posé par
-             appliquerVerrouObs(), sinon « Continuer » reste grisé sans raison. -->
-        <div id="remap-warnings" class="warnings"></div>
-        <div class="actions">
-          <button type="button" class="btn secondary" data-goto="restore-preview">Retour</button>
-          <button type="button" id="btn-continue-restore" class="btn primary">
-            Continuer la restauration
-          </button>
-        </div>
-      </section>
+          <!-- Accueil -->
+          <section id="screen-home" class="screen">
+            <div class="home-grid">
+              <div class="home-main">
+                <h1 id="home-heading" class="home-title">Votre OBS complet, dans un seul fichier.</h1>
+                <p class="home-lead">
+                  <span id="home-lead-before"></span>
+                  <code class="tag">.obsbackup</code><span id="home-lead-after"></span>
+                </p>
 
-      <!-- Progression -->
-      <section id="screen-progress" class="screen hidden">
-        <h2 id="progress-title">Sauvegarde en cours…</h2>
-        <div id="progress-track" class="progress-track" role="progressbar"
-          aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progress-title">
-          <div id="progress-bar" class="progress-bar"></div>
-        </div>
-        <p id="progress-message" class="progress-message" role="status" aria-live="polite">
-          Préparation…
-        </p>
-        <div class="actions">
-          <button id="btn-cancel-operation" class="btn secondary" type="button">
-            Annuler
-          </button>
-        </div>
-      </section>
+                <div id="home-obs-lock" class="inline-alert hidden" role="status">
+                  <span class="mark mark-warn" aria-hidden="true">!</span>
+                  <span id="home-obs-lock-text"></span>
+                </div>
 
-      <!-- Terminé -->
-      <section id="screen-done" class="screen hidden">
-        <div class="done-header">
-          <span class="done-mark" aria-hidden="true">✓</span>
-          <h2 id="done-title">Terminé&nbsp;!</h2>
-        </div>
-        <div id="done-details" class="summary"></div>
-        <div id="done-notes" class="warnings"></div>
-        <div class="actions">
-          <button id="btn-reveal" class="btn secondary hidden" type="button">
-            Ouvrir dans l'explorateur
-          </button>
-          <button type="button" class="btn primary" data-goto="home">Retour à l'accueil</button>
-        </div>
-      </section>
-      <!-- Copies de sécurité (obs-studio.bak-*) -->
-      <section id="screen-backups" class="screen hidden">
-        <h2>Copies de sécurité</h2>
-        <p class="remap-intro">
-          À chaque restauration, votre configuration précédente est conservée.
-          Revenez à l'une d'elles, ou placez celles devenues inutiles dans la
-          corbeille.
-        </p>
-        <div id="backups-list" class="remap-list"></div>
-        <div id="backups-warnings" class="warnings"></div>
-        <div class="actions">
-          <button type="button" class="btn secondary" data-goto="home">Retour</button>
-        </div>
-      </section>
-    </main>
+                <div class="home-actions">
+                  <button type="button" id="btn-home-backup" class="btn primary">
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span id="btn-home-backup-label">Sauvegarder mon OBS</span>
+                  </button>
 
-    <!-- Voile de glisser-déposer ; piloté par ecouterGlisserDeposer(). -->
+                  <button type="button" id="btn-home-restore" class="btn secondary">
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                    <span id="btn-home-restore-label">Restaurer une sauvegarde</span>
+                  </button>
+                </div>
+
+                <p class="home-drop-hint">
+                  <span id="home-drop-prefix"></span>
+                  <code class="tag">.obsbackup</code>
+                  <span id="home-drop-suffix"></span>
+                </p>
+
+                <div class="home-meta">
+                  <div class="home-meta-row">
+                    <span id="home-config-label" class="home-meta-label"></span>
+                    <span id="home-config-path" class="home-meta-path"></span>
+                  </div>
+                  <div class="home-meta-row home-meta-update">
+                    <span id="home-update-status"></span>
+                    <span aria-hidden="true">·</span>
+                    <button type="button" id="btn-home-settings" class="link-btn"></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="archive-panel">
+                <div class="archive-header">
+                  <span id="archive-filename" class="archive-name"></span>
+                  <span id="archive-version" class="archive-size"></span>
+                </div>
+                <div class="archive-tree">
+                  <div id="archive-tree-root" class="tree-root"></div>
+                  <div class="tree-pipe" aria-hidden="true">│</div>
+                  <div><span class="tree-branch" aria-hidden="true">├─ </span><span id="archive-tree-scenes"></span></div>
+                  <div><span class="tree-branch" aria-hidden="true">├─ </span><span id="archive-tree-profiles"></span></div>
+                  <div><span class="tree-branch" aria-hidden="true">├─ </span><span id="archive-tree-plugins"></span></div>
+                  <div><span class="tree-branch" aria-hidden="true">└─ </span><span id="archive-tree-media"></span></div>
+                </div>
+                <div class="archive-footer">
+                  <div class="line-ok"><span aria-hidden="true">✓ </span><span id="archive-footer-included"></span></div>
+                  <div class="line-no"><span aria-hidden="true">✕ </span><span id="archive-footer-excluded"></span></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Résumé avant sauvegarde -->
+          <section id="screen-backup-preview" class="screen hidden">
+            <h2 id="backup-preview-title" class="screen-title"></h2>
+            <p id="backup-preview-lead" class="screen-lead"></p>
+
+            <div class="panel">
+              <div id="backup-metrics" class="metrics-strip"></div>
+              <div id="backup-summary" class="data-list"></div>
+              <div class="panel-footer">
+                <span aria-hidden="true">✕</span>
+                <span id="backup-excluded-note"></span>
+              </div>
+            </div>
+
+            <div id="backup-warnings" class="panel notice-panel hidden"></div>
+          </section>
+
+          <!-- Résumé avant restauration -->
+          <section id="screen-restore-preview" class="screen hidden">
+            <h2 id="restore-preview-title" class="screen-title"></h2>
+            <p id="restore-preview-lead" class="screen-lead"></p>
+
+            <div class="panel">
+              <div class="panel-header">
+                <span id="restore-archive-name" class="panel-header-title"></span>
+                <span id="restore-archive-size" class="panel-header-meta"></span>
+              </div>
+              <div id="restore-summary" class="data-list"></div>
+            </div>
+
+            <div id="restore-warnings" class="panel notice-panel hidden"></div>
+          </section>
+
+          <!-- Remappage des périphériques -->
+          <section id="screen-remap" class="screen hidden">
+            <h2 id="remap-title" class="screen-title"></h2>
+            <p id="remap-intro" class="screen-lead"></p>
+
+            <div class="panel">
+              <div id="remap-list" class="panel-rows"></div>
+            </div>
+
+            <div id="remap-warnings" class="panel notice-panel hidden"></div>
+          </section>
+
+          <!-- Progression -->
+          <section id="screen-progress" class="screen hidden">
+            <h2 id="progress-title" class="screen-title"></h2>
+
+            <div class="panel progress-panel">
+              <div class="progress-meta">
+                <span id="progress-step" class="progress-step"></span>
+                <span id="progress-percent" class="progress-percent">0&nbsp;%</span>
+              </div>
+              <div
+                id="progress-track"
+                class="progress-track"
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+                aria-labelledby="progress-title"
+              >
+                <div id="progress-bar" class="progress-bar"></div>
+              </div>
+              <p id="progress-message" class="progress-message" role="status" aria-live="polite"></p>
+            </div>
+          </section>
+
+          <!-- Terminé -->
+          <section id="screen-done" class="screen hidden">
+            <div class="done-header">
+              <span class="done-mark" aria-hidden="true">✓</span>
+              <h2 id="done-title" class="screen-title"></h2>
+            </div>
+
+            <div class="panel">
+              <div id="done-details" class="data-list"></div>
+            </div>
+
+            <div id="done-notes-panel" class="panel notice-panel hidden">
+              <div id="done-notes" class="panel-rows"></div>
+            </div>
+          </section>
+
+          <!-- Copies de sécurité -->
+          <section id="screen-backups" class="screen hidden">
+            <h2 id="backups-title" class="screen-title"></h2>
+            <p id="backups-intro" class="screen-lead"></p>
+
+            <div id="backups-warnings" class="panel notice-panel hidden"></div>
+            <div id="backups-list"></div>
+          </section>
+
+          <!-- Réglages -->
+          <section id="screen-settings" class="screen hidden">
+            <h2 id="settings-title" class="screen-title"></h2>
+            <p id="settings-lead" class="screen-lead"></p>
+
+            <div class="panel settings-panel">
+              <div class="settings-section">
+                <h3 id="settings-lang-title" class="settings-heading"></h3>
+                <p id="settings-lang-desc" class="settings-desc"></p>
+                <div
+                  id="lang-segmented"
+                  class="segmented"
+                  role="radiogroup"
+                  aria-labelledby="settings-lang-title"
+                >
+                  <button
+                    type="button"
+                    id="btn-lang-auto"
+                    class="segmented-btn"
+                    role="radio"
+                    data-lang="auto"
+                    aria-checked="true"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-lang-fr"
+                    class="segmented-btn"
+                    role="radio"
+                    data-lang="fr"
+                    aria-checked="false"
+                  ></button>
+                  <button
+                    type="button"
+                    id="btn-lang-en"
+                    class="segmented-btn"
+                    role="radio"
+                    data-lang="en"
+                    aria-checked="false"
+                  ></button>
+                </div>
+              </div>
+
+              <div class="settings-section">
+                <h3 id="settings-updates-title" class="settings-heading"></h3>
+                <label class="checkbox-row" for="setting-auto-update">
+                  <input type="checkbox" id="setting-auto-update" class="checkbox-input" />
+                  <span class="checkbox-box" aria-hidden="true">✓</span>
+                  <span id="settings-updates-toggle-label" class="checkbox-label"></span>
+                </label>
+                <p id="settings-updates-desc" class="settings-desc"></p>
+                <div class="settings-update-actions">
+                  <button type="button" id="btn-settings-check-update" class="btn secondary btn-sm"></button>
+                  <span id="settings-update-status" class="settings-update-status" aria-live="polite"></span>
+                </div>
+              </div>
+
+              <div class="settings-section">
+                <h3 id="settings-about-title" class="settings-heading"></h3>
+                <div class="about-list">
+                  <div class="about-row">
+                    <span id="settings-version-label" class="about-label"></span>
+                    <span id="settings-version-val" class="about-value tech">-</span>
+                  </div>
+                  <div class="about-row">
+                    <span id="settings-mode-label" class="about-label"></span>
+                    <span id="settings-mode-val" class="about-value">-</span>
+                  </div>
+                  <div class="about-row">
+                    <span id="settings-obs-path-label" class="about-label"></span>
+                    <span id="settings-obs-path-val" class="about-value tech">-</span>
+                  </div>
+                </div>
+                <p class="settings-copyright">© 2026 MUDE</p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- Pied fixe des écrans assistant, hors de la zone défilante -->
+      <footer id="wizard-footer" class="wizard-footer hidden">
+        <div class="wizard-footer-inner" data-footer-for="backup-preview">
+          <button type="button" id="btn-backup-cancel" class="btn secondary" data-goto="home"></button>
+          <button type="button" id="btn-start-backup" class="btn primary"></button>
+        </div>
+
+        <div class="wizard-footer-inner hidden" data-footer-for="restore-preview">
+          <button type="button" id="btn-restore-cancel" class="btn secondary" data-goto="home"></button>
+          <button type="button" id="btn-start-restore" class="btn primary"></button>
+        </div>
+
+        <div class="wizard-footer-inner hidden" data-footer-for="remap">
+          <button type="button" id="btn-remap-back" class="btn secondary" data-goto="restore-preview"></button>
+          <button type="button" id="btn-continue-restore" class="btn primary"></button>
+        </div>
+
+        <div class="wizard-footer-inner hidden" data-footer-for="progress">
+          <button type="button" id="btn-cancel-operation" class="btn secondary footer-right"></button>
+        </div>
+
+        <div class="wizard-footer-inner hidden" data-footer-for="done">
+          <button type="button" id="btn-reveal" class="btn secondary hidden"></button>
+          <button type="button" id="btn-done-home" class="btn primary footer-right" data-goto="home"></button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Voile de glisser-déposer -->
     <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
-      <p>Déposez votre fichier <code>.obsbackup</code> pour le restaurer</p>
+      <p>
+        <span id="drop-overlay-prefix"></span>
+        <code class="tag">.obsbackup</code>
+        <span id="drop-overlay-suffix"></span>
+      </p>
     </div>
   </body>
 </html>

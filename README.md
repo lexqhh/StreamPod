@@ -18,7 +18,8 @@ sans jamais emporter la clé de stream.
 > **English summary** - StreamPod is a free Windows 10/11 app that backs up an
 > OBS Studio setup (scene collections, profiles, settings, media files and
 > plugin list) into a single `.obsbackup` file and restores it on another PC,
-> without ever saving your stream key. The interface is in French.
+> without ever saving your stream key. The interface is available in French and
+> English (follows Windows language by default, switchable in Settings).
 > **[Download the installer](https://github.com/lexqhh/StreamPod/releases/latest/download/StreamPod-setup.exe)**
 > or the [portable version](https://github.com/lexqhh/StreamPod/releases/latest/download/StreamPod.exe).
 > Website: [stream-pod.fr](https://stream-pod.fr/). License: [LICENSE](LICENSE)
@@ -184,8 +185,8 @@ Les empreintes SHA-256 des deux fichiers sont publiées dans les notes de
 
 Au démarrage, StreamPod vérifie s'il existe une nouvelle version : c'est sa
 **seule requête réseau**, vers GitHub, sans aucune donnée envoyée. Elle se
-désactive en un clic depuis l'accueil (« Recherche de mises à jour au démarrage
-· Désactiver »), et « Rechercher maintenant » lance une vérification à la
+désactive dans **Réglages** (accessible directement depuis la barre supérieure
+et l'accueil), où **Rechercher maintenant** lance aussi une vérification à la
 demande. Hors ligne, rien ne s'affiche.
 
 Quand une version est disponible, un bandeau présente ses notes. Au clic sur
@@ -262,7 +263,7 @@ dans un bac à sable et **vérifie qu'aucun secret ne fuit** dans l'archive
 ## Architecture
 
 StreamPod est bâti sur **Tauri 2** (backend Rust) avec un frontend **Vite +
-TypeScript** vanilla, en français.
+TypeScript** vanilla, bilingue français / anglais.
 
 | Fichier | Rôle |
 |---|---|
@@ -276,10 +277,25 @@ TypeScript** vanilla, en français.
 | `src-tauri/src/polices.rs` | Polices installées (DirectWrite) |
 | `src-tauri/src/copies.rs` | Copies de sécurité : liste, retour, corbeille |
 | `src-tauri/src/maj.rs` | Mise à jour : mode installé/portable, réglage, signature, remplacement de l'exe |
+| `src-tauri/src/langue.rs` | Détection de la langue Windows et persistance du choix (`langue.json`) |
 | `src-tauri/src/lib.rs` | Commandes exposées au frontend |
+| `src/i18n.ts` | Dictionnaires FR/EN et formatage localisé (dates, tailles, pourcentages) |
+| `src/i18n-backend.ts` | Traduction des messages d'erreur, avertissements et progressions Rust |
 | `src/main.ts` | Toute la logique de l'interface |
 
 ## Notes de version
+
+### 0.4.0
+
+- **Nouvelle interface** : navigation directe en haut (`Accueil`, `Copies de
+  sécurité`, `Réglages`), accueil asymétrique avec panneau d'archive, fil
+  d'étapes sur la sauvegarde et la restauration, pourcentage de progression,
+  panneaux unifiés et pied d'actions fixe sans aucun contenu rogné.
+- **Français et anglais** : langue détectée automatiquement depuis Windows
+  (français si Windows est en français, anglais sinon), modifiable à tout
+  moment dans le nouvel écran **Réglages** et mémorisée au redémarrage.
+- **Compatibilité** : format `.obsbackup` et système de mise à jour inchangés
+  (compatible dans les deux sens avec la version 0.3.1).
 
 ### 0.3.1
 
