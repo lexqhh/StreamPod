@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod copies;
 pub mod devices;
+pub mod langue;
 pub mod maj;
 pub mod obs;
 pub mod polices;
@@ -349,6 +350,36 @@ fn ecrire_reglage_maj(app: tauri::AppHandle, reglage: maj::ReglageMaj) -> Result
     maj::ecrire_reglage(&dossier_donnees(&app)?, &reglage)
 }
 
+#[derive(serde::Serialize)]
+struct InfosApp {
+    version: String,
+    mode: maj::ModeExecution,
+}
+
+#[tauri::command]
+fn lire_etat_langue(app: tauri::AppHandle) -> Result<langue::EtatLangue, String> {
+    let dossier = dossier_donnees(&app)?;
+    Ok(langue::etat_depuis(&dossier, &langue::langue_systeme()))
+}
+
+#[tauri::command]
+fn ecrire_reglage_langue(
+    app: tauri::AppHandle,
+    langue: Option<langue::Langue>,
+) -> Result<langue::EtatLangue, String> {
+    let dossier = dossier_donnees(&app)?;
+    langue::ecrire_reglage(&dossier, &langue::ReglageLangue { langue })?;
+    Ok(langue::etat_depuis(&dossier, &langue::langue_systeme()))
+}
+
+#[tauri::command]
+fn infos_application() -> InfosApp {
+    InfosApp {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        mode: exe_courant().map_or(maj::ModeExecution::Portable, |e| maj::mode_execution(&e)),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Avant l'instance unique : après une mise à jour portable, attendre que
@@ -389,7 +420,10 @@ pub fn run() {
             appliquer_mise_a_jour,
             ouvrir_page_release,
             lire_reglage_maj,
-            ecrire_reglage_maj
+            ecrire_reglage_maj,
+            lire_etat_langue,
+            ecrire_reglage_langue,
+            infos_application
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
